@@ -189,6 +189,20 @@ Sys do_mmap(const uint64_t* a) {
   int64_t off = static_cast<int64_t>(a[5]);
   if (len == 0) return Sys::fail(d::EINVAL_);
   bool anon = flags & d::MAP_ANON_;
+  // A guest that maps gigabytes in one call (a keyboard's text layout loop makes apps do
+  // this) takes the whole system down with it: refused where no guest asks for that in one
+  // piece, with the guest that asked and its frames in the log.
+  if (anon && (prot & PROT_WRITE) && len > (1ull << 30)) {
+    logf("ikernel: %s (pid %d): refusing a %#llx-byte anonymous mmap (prot %d, flags %#x)", g_exe_path,
+         getpid(), (unsigned long long)len, prot, flags);
+    if (ThreadHost* th = current_thread(); th && th->in_call) {
+      auto& m = th->in_call->uc_mcontext;
+      logf("ikernel: its caller pc %#llx lr %#llx", (unsigned long long)m.pc,
+           (unsigned long long)m.regs[30]);
+      log_guest_frames(m.regs[29]);
+    }
+    return Sys::fail(d::ENOMEM_);
+  }
   if (flags & d::MAP_FIXED_) {
     if ((addr & (vm::kPage - 1)) || !vm::range_in_guest(addr, len)) return Sys::fail(d::EINVAL_);
     vm::note_ro_cache_write(addr, len);
