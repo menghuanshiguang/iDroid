@@ -526,14 +526,22 @@ void* volume_main(void* arg) {
     if (ls >= 0 && (fds[1].revents & POLLIN)) {
       int fd = accept4(ls, nullptr, nullptr, SOCK_CLOEXEC);
       if (fd >= 0) {
-        if (client >= 0) close(client);
-        client = fd;
+        ucred peer{};
+        socklen_t len = sizeof peer;
+        // The app's user and no other: any process on the phone could reach the loopback port
+        // and set the speaker's volume.
+        if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) != 0 || peer.uid != getuid()) {
+          close(fd);
+        } else {
+          if (client >= 0) close(client);
+          client = fd;
+        }
       }
     }
     if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
       ssize_t n = read(in, record, sizeof record);
-      if (n == 0) break;  // the driver closed the device
-      if (n < 0 && errno != EAGAIN && errno != EINTR) break;
+      if (n == 0) break;  // the driver closed the device: nothing left to relay
+      if (n < 0 && errno != EAGAIN && errno != EINTR) continue;  // a record lost, not the link
       if (n == static_cast<ssize_t>(sizeof record)) {
         uint32_t magic;
         memcpy(&magic, record, 4);
@@ -552,7 +560,8 @@ void* volume_main(void* arg) {
       if (n == static_cast<ssize_t>(sizeof record)) {
         uint32_t magic;
         memcpy(&magic, record, 4);
-        if (magic == kVolumeMagic) write(in, record, sizeof record);
+        // Never wait on the guest's device either: a record it cannot take now is dropped.
+        if (magic == kVolumeMagic) send(in, record, sizeof record, MSG_DONTWAIT);
       } else if (n <= 0) {
         close(client);  // the app went: the link waits for the next one
         client = -1;
