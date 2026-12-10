@@ -417,6 +417,15 @@ void hang_watchdog() {
   dump_all_threads();
 }
 
+// `files/dump-threads`, made from outside: unlinked, and every thread's guest state goes to
+// the log. No signal reaches the process, so no thread of the app's can take it.
+void dump_file_watch() {
+  if (!g_dump_file || access(g_dump_file, F_OK) != 0) return;
+  unlink(g_dump_file);
+  logf("ikernel: %s: dumping the threads", g_dump_file);
+  dump_all_threads();
+}
+
 void* timer_main(void*) {
   uint64_t watchdog_at = 0;
   while (true) {
@@ -448,6 +457,7 @@ void* timer_main(void*) {
       if (now >= watchdog_at) {
         wl_watchdog();
         hang_watchdog();
+        dump_file_watch();
         watchdog_at = now_abs() + sec;
       }
       if (next == UINT64_MAX || next > watchdog_at) next = watchdog_at;

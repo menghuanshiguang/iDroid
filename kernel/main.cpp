@@ -139,6 +139,14 @@ int main(int argc, char** argv) {
   if (scratch) path::set_shm_parent(scratch);
   path::set_root(root);
   {
+    // files/dump-threads, beside the root: the timer thread's trigger for a thread dump, which
+    // needs no signal delivered to a thread that must not have it.
+    std::string d(root);
+    size_t slash = d.find_last_of('/');
+    if (slash != std::string::npos) d.resize(slash);
+    g_dump_file = strdup((d + "/dump-threads").c_str());
+  }
+  {
     // A boot starts with no POSIX shared memory objects.
     const char* cmd = path::shm_dir();
     if (DIR* d = opendir(cmd)) {

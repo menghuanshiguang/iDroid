@@ -522,23 +522,14 @@ void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
   int saved = errno;
   int self = static_cast<int>(gettid());
   if (si->si_code == SI_USER) {
-    int fd = open("/proc/self/task", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    char buf[4096];
-    for (long n; fd >= 0 && (n = syscall(SYS_getdents64, fd, buf, sizeof buf)) > 0;) {
-      for (long at = 0; at < n;) {
-        // linux_dirent64: ino, off, reclen (u16 at 16), type, name (at 19)
-        uint16_t len;
-        memcpy(&len, buf + at + 16, 2);
-        int tid = atoi(buf + at + 19);
-        at += len;
-        if (tid <= 0 || tid == self) continue;
-        if (syscall(SYS_tgkill, syscall(SYS_getpid), tid, kDumpSignal) == 0) {
-          struct timespec ts = {0, 20 * 1000 * 1000};
-          nanosleep(&ts, nullptr);
-        }
+    for (auto& slot : g_live) {
+      ThreadHost* th = slot.load(std::memory_order_acquire);
+      if (!th || th->host_tid <= 0 || th->host_tid == self) continue;
+      if (syscall(SYS_tgkill, syscall(SYS_getpid), th->host_tid, kDumpSignal) == 0) {
+        struct timespec ts = {0, 20 * 1000 * 1000};
+        nanosleep(&ts, nullptr);
       }
     }
-    if (fd >= 0) close(fd);
   }
   ThreadHost* th = current_thread();
   ucontext_t* g = vm::in_guest(uc->uc_mcontext.pc) ? uc : th ? th->in_call : nullptr;
@@ -557,20 +548,18 @@ void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
 
 }  // namespace
 
+const char* g_dump_file = nullptr;  // files/dump-threads: made, the threads dump
+
+// Sends kDumpSignal to the threads that can run guest code and no other: a thread of the
+// app's (ART's, its binder threads') has no alternate stack and no ThreadHost, and the
+// signal would take it down with the process.
 void dump_all_threads() {
-  int fd = open("/proc/self/task", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-  char buf[4096];
-  for (long n; fd >= 0 && (n = syscall(SYS_getdents64, fd, buf, sizeof buf)) > 0;) {
-    for (long at = 0; at < n;) {
-      uint16_t len;
-      memcpy(&len, buf + at + 16, 2);
-      int tid = atoi(buf + at + 19);
-      at += len;
-      if (tid <= 0) continue;
-      syscall(SYS_tgkill, syscall(SYS_getpid), tid, kDumpSignal);
-    }
+  const int self = static_cast<int>(gettid());
+  for (auto& slot : g_live) {
+    ThreadHost* th = slot.load(std::memory_order_acquire);
+    if (!th || th->host_tid <= 0 || th->host_tid == self) continue;
+    syscall(SYS_tgkill, syscall(SYS_getpid), th->host_tid, kDumpSignal);
   }
-  if (fd >= 0) close(fd);
 }
 
 extern "C" ThreadHost* idroid_thread_host_for_enter() {

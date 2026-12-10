@@ -67,6 +67,10 @@ inline constexpr int kDumpSignal = 30;  // SIGPWR, which no guest signal maps to
 // thread of the process logs where its guest code is, one after another.
 void dump_all_threads();
 
+// A file beside the root (`files/dump-threads`): the timer thread, once a second, unlinks it
+// and dumps the threads. A trigger from outside with no signal to deliver to the wrong thread.
+extern const char* g_dump_file;
+
 // Mach thread_suspend, thread_resume and thread_get_state on a thread of this process named
 // by its thread port (in this process's space), as a garbage collector stops the world with
 // them (Boehm GC's darwin_stop_world, in Unity's IL2CPP). KERN_* results. A thread suspended
