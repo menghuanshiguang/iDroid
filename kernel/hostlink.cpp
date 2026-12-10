@@ -517,8 +517,6 @@ void* volume_main(void* arg) {
   }
   int client = -1;
   uint8_t record[8];
-  uint8_t last[8] = {};
-  bool have_last = false;  // what the driver last said, for the client that comes next
   while (true) {
     pollfd fds[3] = {{in, POLLIN, 0}, {ls, POLLIN, 0}, {client, POLLIN, 0}};
     if (poll(fds, 3, -1) < 0) {
@@ -530,10 +528,6 @@ void* volume_main(void* arg) {
       if (fd >= 0) {
         if (client >= 0) close(client);
         client = fd;
-        if (have_last && write(client, last, sizeof last) < 0) {
-          close(client);
-          client = -1;
-        }
       }
     }
     if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
@@ -543,10 +537,13 @@ void* volume_main(void* arg) {
       if (n == static_cast<ssize_t>(sizeof record)) {
         uint32_t magic;
         memcpy(&magic, record, 4);
-        if (magic == kVolumeMagic) {
-          memcpy(last, record, sizeof last);
-          have_last = true;
-          if (client >= 0) write(client, record, sizeof record);
+        if (magic == kVolumeMagic && client >= 0) {
+          // Never wait on the app: a record that cannot go now is the app's to miss, not the
+          // driver's to stall on.
+          if (send(client, record, sizeof record, MSG_DONTWAIT) < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+            close(client);
+            client = -1;
+          }
         }
       }
     }
@@ -557,7 +554,7 @@ void* volume_main(void* arg) {
         memcpy(&magic, record, 4);
         if (magic == kVolumeMagic) write(in, record, sizeof record);
       } else if (n <= 0) {
-        close(client);
+        close(client);  // the app went: the link waits for the next one
         client = -1;
       }
     }

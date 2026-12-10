@@ -43,6 +43,7 @@ static Float64 gHostTicksPerFrame;
 static int gSpeaker = -1;          // /dev/idroid-audio
 static int gVolumeDev = -1;        // /dev/idroid-volume: the speaker's volume, both ways
 static Float32 gVolume = 0.5f;     // 0..1, as iOS has it; the host's Android plays at it
+static pthread_mutex_t gVolumeLock = PTHREAD_MUTEX_INITIALIZER;
 
 static const AudioStreamBasicDescription kFormat = {
     .mSampleRate = kSampleRate,
@@ -68,6 +69,14 @@ static const char* fourcc(UInt32 v, char out[5]) {
 
 #define kVolumeMagic 0x4C564449  // 'IDVL'
 
+// The iOS SDK's AudioHardware may not name these (they are macOS's spellings).
+#ifndef kAudioObjectPropertyVolumeScalar
+#define kAudioObjectPropertyVolumeScalar 'volm'
+#endif
+#ifndef kAudioObjectPropertyElementMain
+#define kAudioObjectPropertyElementMain 0
+#endif
+
 static void volume_changed(void) {
   if (!gHost) return;
   AudioObjectPropertyAddress a = {kAudioObjectPropertyVolumeScalar, kAudioObjectPropertyScopeOutput,
@@ -79,10 +88,14 @@ static void volume_changed(void) {
 // lets the samples through as the mix makes them).
 static void volume_report(void) {
   if (gVolumeDev < 0) return;
+  Float32 v;
+  pthread_mutex_lock(&gVolumeLock);
+  v = gVolume;
+  pthread_mutex_unlock(&gVolumeLock);
   uint8_t r[8];
   uint32_t magic = kVolumeMagic;
   memcpy(r, &magic, sizeof magic);
-  memcpy(r + 4, &gVolume, sizeof gVolume);
+  memcpy(r + 4, &v, sizeof v);
   write(gVolumeDev, r, sizeof r);
 }
 
@@ -105,10 +118,14 @@ static void* volume_reader(void* arg) {
     memcpy(&v, r + 4, sizeof v);
     if (!(v >= 0)) v = 0;
     if (v > 1) v = 1;
+    bool changed = false;
+    pthread_mutex_lock(&gVolumeLock);
     if (v != gVolume) {
       gVolume = v;
-      volume_changed();
+      changed = true;
     }
+    pthread_mutex_unlock(&gVolumeLock);
+    if (changed) volume_changed();
   }
   return NULL;
 }
@@ -190,7 +207,13 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
         case kAudioObjectPropertyOwnedObjects:
         case kAudioDevicePropertyStreams: return put_array(kStream, output_side, sizeof(AudioObjectID), inSize, outSize, out);
         case kAudioObjectPropertyControlList: return put_array(kStream, 0, sizeof(AudioObjectID), inSize, outSize, out);
-        case kAudioObjectPropertyVolumeScalar: PUT(Float32, gVolume);
+        case kAudioObjectPropertyVolumeScalar: {
+          Float32 v;
+          pthread_mutex_lock(&gVolumeLock);
+          v = gVolume;
+          pthread_mutex_unlock(&gVolumeLock);
+          PUT(Float32, v);
+        }
         case kAudioDevicePropertyNominalSampleRate: PUT(Float64, kSampleRate);
         case kAudioDevicePropertyAvailableNominalSampleRates: {
           static const AudioValueRange kRates[1] = {{kSampleRate, kSampleRate}};
@@ -233,7 +256,13 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
         case kAudioStreamPropertyDirection: PUT(UInt32, 0);  // output
         case kAudioStreamPropertyTerminalType: PUT(UInt32, kAudioStreamTerminalTypeSpeaker);
         case kAudioStreamPropertyStartingChannel: PUT(UInt32, 1);
-        case kAudioObjectPropertyVolumeScalar: PUT(Float32, gVolume);
+        case kAudioObjectPropertyVolumeScalar: {
+          Float32 v;
+          pthread_mutex_lock(&gVolumeLock);
+          v = gVolume;
+          pthread_mutex_unlock(&gVolumeLock);
+          PUT(Float32, v);
+        }
         case kAudioStreamPropertyLatency: PUT(UInt32, 0);
         case kAudioStreamPropertyVirtualFormat:
         case kAudioStreamPropertyPhysicalFormat: PUT(AudioStreamBasicDescription, kFormat);
@@ -319,10 +348,14 @@ static OSStatus SetPropertyData(AudioServerPlugInDriverRef driver, AudioObjectID
       Float32 v = *(const Float32*)inData;
       if (!(v >= 0)) v = 0;
       if (v > 1) v = 1;
+      bool changed = false;
+      pthread_mutex_lock(&gVolumeLock);
       if (v != gVolume) {
         gVolume = v;
-        volume_report();  // the app's Android media volume follows
+        changed = true;
       }
+      pthread_mutex_unlock(&gVolumeLock);
+      if (changed) volume_report();  // the app's Android media volume follows
       return kAudioHardwareNoError;
     }
     case kAudioDevicePropertyNominalSampleRate:

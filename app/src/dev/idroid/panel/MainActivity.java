@@ -163,8 +163,15 @@ public final class MainActivity extends Activity {
         sound.start();
         volume = new VolumeLink(this::onGuestVolume);
         volume.start();
-        getContentResolver().registerContentObserver(
-                android.provider.Settings.System.getUriFor("volume_music"), false, volumeObserver);
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            // Every change of the media stream, per-device volumes included (the setting below
+            // is not what Android 10+ keeps the volume in).
+            audio.registerVolumeChangeCallback(new android.os.Handler(android.os.Looper.getMainLooper()),
+                    volumeCallback);
+        } else {
+            getContentResolver().registerContentObserver(
+                    android.provider.Settings.System.getUriFor("volume_music"), false, volumeObserver);
+        }
     }
 
     /**
@@ -181,8 +188,25 @@ public final class MainActivity extends Activity {
         audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, step, 0);
     }
 
-    /** The phone's media volume, wherever it changed (the keys outside iOS, its panel): iOS's
-     *  volume follows, so the two stay the same. */
+    /** The phone's media volume, wherever it changed (the volume panel, another app): iOS's
+     *  volume follows. From Android 10 the stream's own callback; before it, the setting. */
+    private final android.media.AudioManager.VolumeChangeCallback volumeCallback =
+            new android.media.AudioManager.VolumeChangeCallback() {
+        @Override
+        public void onVolumeChanged(android.media.AudioManager manager, int streamType, int vol, boolean muted) {
+            if (streamType != android.media.AudioManager.STREAM_MUSIC) return;
+            float v = vol / (float) maxVolume;
+            if (volumeFromGuest >= 0 && Math.abs(v - volumeFromGuest) <= 0.5f / maxVolume) {
+                volumeFromGuest = -1;  // the change this app made for the guest
+                return;
+            }
+            volumeFromGuest = -1;
+            VolumeLink l = volume;
+            if (l != null) l.set(v);
+        }
+    };
+
+    /** The same, for Android 9 and earlier: the media stream's setting. */
     private final android.database.ContentObserver volumeObserver = new android.database.ContentObserver(
             new android.os.Handler(android.os.Looper.getMainLooper())) {
         @Override
@@ -200,7 +224,8 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
-        getContentResolver().unregisterContentObserver(volumeObserver);
+        if (android.os.Build.VERSION.SDK_INT >= 29) audio.unregisterVolumeChangeCallback(volumeCallback);
+        else getContentResolver().unregisterContentObserver(volumeObserver);
         if (volume != null) volume.stop();
         sound.stop();
         link.stop();
