@@ -45,8 +45,14 @@ final class Gpu {
     static List<String> start(Context c, File home) {
         String libs = c.getApplicationInfo().nativeLibraryDir;
         File host = new File(libs, "libgpuhost.so");
-        if (!host.exists() || new File(home, "no-gpu").exists()) return Collections.emptyList();
-        File dir = new File(home, "gpu"), log = new File(home, "gpu-host.log");
+        File log = new File(home, "gpu-host.log");
+        if (!host.exists() || new File(home, "no-gpu").exists()) {
+            // This boot draws on the CPU and writes no gpu-host.log: without this the log of an
+            // earlier GPU run goes out with Share logs as if it were this boot's.
+            log.delete();
+            return Collections.emptyList();
+        }
+        File dir = new File(home, "gpu");
         new File(dir, "tmp").mkdirs();
         try {
             installBundle(c, new File(home, "root/System/Library/Extensions/reims-graphics.bundle"));
