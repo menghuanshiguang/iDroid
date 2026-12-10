@@ -17,6 +17,7 @@
 
 #include <atomic>
 #include <cerrno>
+#include <cstddef>
 #include <cstring>
 #include <mutex>
 #ifdef __aarch64__
@@ -494,28 +495,31 @@ void* volume_main(void* arg) {
   const int in = static_cast<int>(reinterpret_cast<intptr_t>(arg));  // the guest's side
   int ls = -1;
   if (g_port > 0) {
-    ls = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    // An abstract Unix socket, not a port: its peer's credentials are there to check, and no
+    // other app can reach it through the loopback address.
+    ls = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (ls >= 0) {
       std::lock_guard<std::mutex> hold(g_volume_fds_lock);
       g_volume_listener = ls;
     }
-    int one = 1;
-    setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-    sockaddr_in sa{};
-    sa.sin_family = AF_INET;
-    sa.sin_port = htons(static_cast<uint16_t>(g_port + 2));
-    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    if (ls < 0 || bind(ls, reinterpret_cast<sockaddr*>(&sa), sizeof sa) != 0 || listen(ls, 1) != 0) {
-      logf("ikernel: volume link: cannot listen on 127.0.0.1:%d: errno %d", g_port + 2, errno);
+    sockaddr_un sa{};
+    sa.sun_family = AF_UNIX;
+    const char* name = "dev.idroid.volume";
+    sa.sun_path[0] = 0;  // abstract
+    memcpy(sa.sun_path + 1, name, strlen(name));
+    const socklen_t len = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + 1 + strlen(name));
+    if (ls < 0 || bind(ls, reinterpret_cast<sockaddr*>(&sa), len) != 0 || listen(ls, 1) != 0) {
+      logf("ikernel: volume link: cannot listen on @%s: errno %d", name, errno);
       std::lock_guard<std::mutex> hold(g_volume_fds_lock);
       if (g_volume_listener == ls) g_volume_listener = -1;
       if (ls >= 0) close(ls);
       ls = -1;
     } else {
-      logf("ikernel: volume link on 127.0.0.1:%d", g_port + 2);
+      logf("ikernel: volume link on @%s", name);
     }
   }
   int client = -1;
+  int have = 0;  // the client's record, as it arrives
   uint8_t record[8];
   while (true) {
     pollfd fds[3] = {{in, POLLIN, 0}, {ls, POLLIN, 0}, {client, POLLIN, 0}};
@@ -535,6 +539,8 @@ void* volume_main(void* arg) {
         } else {
           if (client >= 0) close(client);
           client = fd;
+          have = 0;
+          fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
         }
       }
     }
@@ -556,15 +562,24 @@ void* volume_main(void* arg) {
       }
     }
     if (client >= 0 && (fds[2].revents & (POLLIN | POLLHUP | POLLERR))) {
-      ssize_t n = recv(client, record, sizeof record, MSG_WAITALL);
-      if (n == static_cast<ssize_t>(sizeof record)) {
-        uint32_t magic;
-        memcpy(&magic, record, 4);
-        // Never wait on the guest's device either: a record it cannot take now is dropped.
-        if (magic == kVolumeMagic) send(in, record, sizeof record, MSG_DONTWAIT);
-      } else if (n <= 0) {
+      ssize_t n = recv(client, record + have, sizeof record - have, MSG_DONTWAIT);
+      if (n > 0) {
+        have += static_cast<int>(n);
+        if (have == static_cast<int>(sizeof record)) {
+          uint32_t magic;
+          memcpy(&magic, record, 4);
+          // Never wait on the guest's device either: a record it cannot take now is dropped.
+          if (magic == kVolumeMagic) send(in, record, sizeof record, MSG_DONTWAIT);
+          have = 0;
+        }
+      } else if (n == 0) {
         close(client);  // the app went: the link waits for the next one
         client = -1;
+        have = 0;
+      } else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+        close(client);
+        client = -1;
+        have = 0;
       }
     }
   }

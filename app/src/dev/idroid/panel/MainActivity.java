@@ -24,6 +24,7 @@ public final class MainActivity extends Activity {
     private android.media.AudioManager audio;
     private int maxVolume;
     private volatile float volumeFromGuest = -1;
+    private volatile long volumeFromGuestAt;
     private PanelView panel;
     private HomeReady homeReady;
 
@@ -179,6 +180,7 @@ public final class MainActivity extends Activity {
         if (step > maxVolume) step = maxVolume;
         if (audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) == step) return;
         volumeFromGuest = v;
+        volumeFromGuestAt = android.os.SystemClock.uptimeMillis();
         volumeSent = v;
         audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, step, 0);
     }
@@ -200,8 +202,9 @@ public final class MainActivity extends Activity {
 
     private void sendPhoneVolume() {
         float v = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) / (float) maxVolume;
-        if (volumeFromGuest >= 0 && Math.abs(v - volumeFromGuest) <= 0.5f / maxVolume) {
-            volumeFromGuest = -1;  // the change this app made for the guest
+        if (volumeFromGuest >= 0 && Math.abs(v - volumeFromGuest) <= 0.5f / maxVolume
+                && android.os.SystemClock.uptimeMillis() - volumeFromGuestAt < 1500) {
+            volumeFromGuest = -1;  // the change this app made for the guest, just now
             volumeSent = v;
             return;
         }
