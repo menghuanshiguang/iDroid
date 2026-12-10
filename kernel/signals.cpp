@@ -557,6 +557,22 @@ void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
 
 }  // namespace
 
+void dump_all_threads() {
+  int fd = open("/proc/self/task", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  char buf[4096];
+  for (long n; fd >= 0 && (n = syscall(SYS_getdents64, fd, buf, sizeof buf)) > 0;) {
+    for (long at = 0; at < n;) {
+      uint16_t len;
+      memcpy(&len, buf + at + 16, 2);
+      int tid = atoi(buf + at + 19);
+      at += len;
+      if (tid <= 0) continue;
+      syscall(SYS_tgkill, syscall(SYS_getpid), tid, kDumpSignal);
+    }
+  }
+  if (fd >= 0) close(fd);
+}
+
 extern "C" ThreadHost* idroid_thread_host_for_enter() {
   // Always prefer host TLS (set in thread_prepare): calling current_thread() from a
   // regular bionic pthread stack could probe its guard page at (sp & ~(256KiB - 1)).

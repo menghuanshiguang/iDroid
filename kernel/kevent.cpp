@@ -17,6 +17,7 @@
 
 #include "commpage.h"
 #include "darwin.h"
+#include "iokit.h"
 #include "ipc.h"
 #include "lock.h"
 #include "log.h"
@@ -390,6 +391,32 @@ void wl_watchdog() {
   }
 }
 
+uint64_t watchdog_ms() {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return static_cast<uint64_t>(ts.tv_sec) * 1000 + static_cast<uint64_t>(ts.tv_nsec) / 1000000;
+}
+
+// The hang watchdog: a system that stops drawing. Three touches came down since the last
+// frame and 8 seconds passed without another: a UI that is not merely still, and the threads
+// say where each of them waits. Five dumps a boot at most, five minutes apart.
+void hang_watchdog() {
+  const int touches = iokit::g_touches_since_swap.load(std::memory_order_relaxed);
+  if (touches < 3) return;
+  const uint64_t now = watchdog_ms();
+  const uint64_t touch = iokit::g_last_touch_ms.load(std::memory_order_relaxed);
+  const uint64_t swap = iokit::g_last_swap_ms.load(std::memory_order_relaxed);
+  if (!touch || touch <= swap || now - touch < 8000) return;
+  static uint64_t dumped_at = 0;
+  static int dumps = 0;
+  if (dumps >= 5 || (dumped_at && now - dumped_at < 300000)) return;
+  dumped_at = now;
+  ++dumps;
+  logf("ikernel: hang watchdog: %d touches down, no frame for %llu ms; dumping the threads", touches,
+       static_cast<unsigned long long>(now - swap));
+  dump_all_threads();
+}
+
 void* timer_main(void*) {
   uint64_t watchdog_at = 0;
   while (true) {
@@ -420,6 +447,7 @@ void* timer_main(void*) {
       uint64_t now = now_abs(), sec = ns_to_abs(1000000000ull);
       if (now >= watchdog_at) {
         wl_watchdog();
+        hang_watchdog();
         watchdog_at = now_abs() + sec;
       }
       if (next == UINT64_MAX || next > watchdog_at) next = watchdog_at;

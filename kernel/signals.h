@@ -63,6 +63,10 @@ ThreadHost* current_thread();  // valid inside the signal handler
 // For a system that has stopped doing something: what each thread waits in.
 inline constexpr int kDumpSignal = 30;  // SIGPWR, which no guest signal maps to
 
+// That dump, made by the kernel itself (the hang watchdog in kevent's timer thread): every
+// thread of the process logs where its guest code is, one after another.
+void dump_all_threads();
+
 // Mach thread_suspend, thread_resume and thread_get_state on a thread of this process named
 // by its thread port (in this process's space), as a garbage collector stops the world with
 // them (Boehm GC's darwin_stop_world, in Unity's IL2CPP). KERN_* results. A thread suspended

@@ -787,6 +787,8 @@ void front_unlock() {
 // so the panel link has nothing to read of it.
 std::atomic<bool> g_front_on_host{false};
 
+uint64_t frames_now_ms();  // below: the kernel's clock, milliseconds
+
 // `*copied` (with by_host): the host's display holds the picture in a buffer of its own, and
 // reads the surface no more.
 void present(uint32_t swap_id, uint32_t surface_id, bool by_host = false, bool* copied = nullptr) {
@@ -818,6 +820,8 @@ void present(uint32_t swap_id, uint32_t surface_id, bool by_host = false, bool* 
   // The GPU's picture, where the host shows those: the surface's pages are not read at all.
   const bool on_host = by_host && gpu::present_surface(surface_id, copied);
   g_front_on_host.store(on_host);
+  g_last_swap_ms.store(frames_now_ms(), std::memory_order_relaxed);
+  g_touches_since_swap.store(0, std::memory_order_relaxed);
   if (!on_host) hostlink::changed();
 }
 
@@ -980,6 +984,10 @@ void swap_end(Swap swap) {
 }
 
 }  // namespace
+
+std::atomic<uint64_t> g_last_touch_ms{0};
+std::atomic<uint64_t> g_last_swap_ms{0};
+std::atomic<int> g_touches_since_swap{0};
 
 void reset_after_fork() {
   // Held, perhaps, by a thread that is not here; the swaps in it are the parent's to show.
@@ -1249,6 +1257,10 @@ void key_from_host(HidService& d, uint32_t usage_page, uint32_t usage, bool down
 
 void input_from_host(const hostlink::Input& in) {
   std::lock_guard<std::mutex> hold(g_hid_lock);
+  if (in.kind == hostlink::Input::kTouch) {
+    g_last_touch_ms.store(frames_now_ms(), std::memory_order_relaxed);
+    if (in.b == 0) g_touches_since_swap.fetch_add(1, std::memory_order_relaxed);
+  }
   if (in.kind == hostlink::Input::kTouch || in.kind == hostlink::Input::kDisconnected) {
     HidService* d = hid_service_for_page(kUsagePageDigitizer);
     if (!d) return;
