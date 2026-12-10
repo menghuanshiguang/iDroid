@@ -117,15 +117,10 @@ public final class MainActivity extends Activity {
             if (e.getAction() == KeyEvent.ACTION_UP && !e.isCanceled()) backWithoutGesture();
             return true;
         }
-        int usage;
-        switch (e.getKeyCode()) {
-            case KeyEvent.KEYCODE_VOLUME_UP: usage = PanelLink.USAGE_VOLUME_UP; break;
-            case KeyEvent.KEYCODE_VOLUME_DOWN: usage = PanelLink.USAGE_VOLUME_DOWN; break;
-            default: return super.dispatchKeyEvent(e);
-        }
-        if (e.getRepeatCount() == 0 && (e.getAction() == KeyEvent.ACTION_DOWN || e.getAction() == KeyEvent.ACTION_UP))
-            link.key(usage, e.getAction() == KeyEvent.ACTION_DOWN);
-        return true;
+        // The volume keys are the phone's: Android's media volume changes at once, and what
+        // AudioLink plays (STREAM_MUSIC) follows it. They used to go to iOS as consumer-page
+        // usages, which changed the guest's mix instead and left the phone's volume alone.
+        return super.dispatchKeyEvent(e);
     }
 
     @Override
