@@ -39,8 +39,13 @@ final class Kernel {
     static synchronized State boot(Context c) {
         if (!hasFirmware(c)) return State.NO_FIRMWARE;
         if (process != null && process.isAlive()) return State.RUNNING;
+        // What an earlier app process left goes first: it may still be ending with the panel's
+        // listening socket in it (ikernel runs inside that process), and its guest processes
+        // inherit the socket. A probe that connects to either would take an ending boot for a
+        // running panel, and skip the boot (a black screen when the app is opened again at
+        // once after it is closed).
+        killAll();
         if (panelAnswers()) return State.RUNNING;
-        killAll();  // what is left of a boot that no longer serves the panel
         File home = home(c);
         HomeReady.forget(c);  // the new system says again when its Home Screen is up
         String ikernel = c.getApplicationInfo().nativeLibraryDir + "/libikernel.so";
@@ -93,12 +98,33 @@ final class Kernel {
         process = null;
     }
 
+    /**
+     * Whether a panel answers at the port. A panel says its power state as soon as it is
+     * connected (kernel/hostlink.cpp); a socket that accepts and stays silent is not one.
+     */
     private static boolean panelAnswers() {
         try (Socket s = new Socket()) {
             s.connect(new InetSocketAddress("127.0.0.1", PanelLink.PORT), 300);
-            return true;
+            s.setSoTimeout(300);
+            byte[] h = new byte[16];
+            new java.io.DataInputStream(s.getInputStream()).readFully(h);
+            int magic = java.nio.ByteBuffer.wrap(h).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt();
+            return magic == 0x57504449  /* 'IDPW' */ || magic == 0x42464449  /* 'IDFB' */;
         } catch (IOException e) {
             return false;
+        }
+    }
+
+    /** A process's name as the kernel has it (/proc/PID/cmdline, up to its first NUL). */
+    private static String cmdline(int pid) {
+        try (java.io.FileInputStream in = new java.io.FileInputStream("/proc/" + pid + "/cmdline")) {
+            byte[] b = new byte[256];
+            int n = in.read(b);
+            int end = 0;
+            while (end < n && b[end] != 0) ++end;
+            return end > 0 ? new String(b, 0, end, "UTF-8") : "";
+        } catch (IOException e) {
+            return "";
         }
     }
 
@@ -116,6 +142,8 @@ final class Kernel {
         File[] entries = new File("/proc").listFiles();
         if (entries == null) return;
         int self = android.os.Process.myPid();
+        String selfName = cmdline(self);
+        java.util.List<Integer> guests = new java.util.ArrayList<>();
         java.util.List<Integer> hosts = new java.util.ArrayList<>();
         for (File e : entries) {
             int pid;
@@ -125,9 +153,17 @@ final class Kernel {
                 continue;
             }
             if (pid == self) continue;
+            // Another process of this app: the one an earlier boot ran in, still ending, with
+            // the panel's listening socket in it.
+            if (!selfName.isEmpty() && selfName.equals(cmdline(pid))) {
+                guests.add(pid);
+                android.os.Process.killProcess(pid);
+                continue;
+            }
             try {
                 String exe = Os.readlink("/proc/" + pid + "/exe");
                 if (exe.endsWith("/libikernel.so")) {
+                    guests.add(pid);
                     android.os.Process.killProcess(pid);
                 } else if (exe.endsWith("/" + Gpu.HOST)) {
                     hosts.add(pid);
@@ -137,6 +173,18 @@ final class Kernel {
                 }
             } catch (ErrnoException x) {
                 // not ours, or gone
+            }
+        }
+        // They are gone quickly, and until they are they hold the panel's port.
+        long guestDeadline = android.os.SystemClock.uptimeMillis() + GUEST_EXIT_MS;
+        for (int pid : guests) {
+            while (new File("/proc/" + pid).exists() && android.os.SystemClock.uptimeMillis() < guestDeadline) {
+                try {
+                    Thread.sleep(10);
+                } catch (InterruptedException x) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
             }
         }
         for (int pid : hosts) {
@@ -166,4 +214,7 @@ final class Kernel {
      * time still reaches the last write.
      */
     private static final long HOST_EXIT_MS = 3000;
+
+    /** How long an ended boot's processes may take to be gone (killAll). */
+    private static final long GUEST_EXIT_MS = 1500;
 }
