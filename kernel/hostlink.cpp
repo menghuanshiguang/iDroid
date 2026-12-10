@@ -473,6 +473,125 @@ int audio_open(bool cloexec) {
   return pair[1];
 }
 
+// ---- the speaker's volume ----
+
+std::mutex g_volume_fds_lock;
+int g_volume_listener = -1;  // the link's listener, closed in forked children
+
+void volume_before_fork() { g_volume_fds_lock.lock(); }
+
+void volume_after_fork(bool child) {
+  if (child && g_volume_listener >= 0) {
+    close(g_volume_listener);
+    g_volume_listener = -1;
+  }
+  g_volume_fds_lock.unlock();
+}
+
+// The guest's 8-byte records and the app's, one to the other. A record that is not
+// 'IDVL' is dropped; the link carries nothing else.
+void* volume_main(void* arg) {
+  const int in = static_cast<int>(reinterpret_cast<intptr_t>(arg));  // the guest's side
+  int ls = -1;
+  if (g_port > 0) {
+    ls = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (ls >= 0) {
+      std::lock_guard<std::mutex> hold(g_volume_fds_lock);
+      g_volume_listener = ls;
+    }
+    int one = 1;
+    setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    sockaddr_in sa{};
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(static_cast<uint16_t>(g_port + 2));
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (ls < 0 || bind(ls, reinterpret_cast<sockaddr*>(&sa), sizeof sa) != 0 || listen(ls, 1) != 0) {
+      logf("ikernel: volume link: cannot listen on 127.0.0.1:%d: errno %d", g_port + 2, errno);
+      std::lock_guard<std::mutex> hold(g_volume_fds_lock);
+      if (g_volume_listener == ls) g_volume_listener = -1;
+      if (ls >= 0) close(ls);
+      ls = -1;
+    } else {
+      logf("ikernel: volume link on 127.0.0.1:%d", g_port + 2);
+    }
+  }
+  int client = -1;
+  uint8_t record[8];
+  uint8_t last[8] = {};
+  bool have_last = false;  // what the driver last said, for the client that comes next
+  while (true) {
+    pollfd fds[3] = {{in, POLLIN, 0}, {ls, POLLIN, 0}, {client, POLLIN, 0}};
+    if (poll(fds, 3, -1) < 0) {
+      if (errno == EINTR) continue;
+      break;
+    }
+    if (ls >= 0 && (fds[1].revents & POLLIN)) {
+      int fd = accept4(ls, nullptr, nullptr, SOCK_CLOEXEC);
+      if (fd >= 0) {
+        if (client >= 0) close(client);
+        client = fd;
+        if (have_last && write(client, last, sizeof last) < 0) {
+          close(client);
+          client = -1;
+        }
+      }
+    }
+    if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+      ssize_t n = read(in, record, sizeof record);
+      if (n == 0) break;  // the driver closed the device
+      if (n < 0 && errno != EAGAIN && errno != EINTR) break;
+      if (n == static_cast<ssize_t>(sizeof record)) {
+        uint32_t magic;
+        memcpy(&magic, record, 4);
+        if (magic == kVolumeMagic) {
+          memcpy(last, record, sizeof last);
+          have_last = true;
+          if (client >= 0) write(client, record, sizeof record);
+        }
+      }
+    }
+    if (client >= 0 && (fds[2].revents & (POLLIN | POLLHUP | POLLERR))) {
+      ssize_t n = recv(client, record, sizeof record, MSG_WAITALL);
+      if (n == static_cast<ssize_t>(sizeof record)) {
+        uint32_t magic;
+        memcpy(&magic, record, 4);
+        if (magic == kVolumeMagic) write(in, record, sizeof record);
+      } else if (n <= 0) {
+        close(client);
+        client = -1;
+      }
+    }
+  }
+  if (client >= 0) close(client);
+  {
+    std::lock_guard<std::mutex> hold(g_volume_fds_lock);
+    if (g_volume_listener == ls) g_volume_listener = -1;
+    if (ls >= 0) close(ls);
+  }
+  close(in);
+  return nullptr;
+}
+
+int volume_open(bool cloexec) {
+  int pair[2];
+  if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) != 0) return -1;
+  fcntl(pair[1], F_SETFL, fcntl(pair[1], F_GETFL) | O_NONBLOCK);
+  if (!cloexec) fcntl(pair[1], F_SETFD, 0);
+  pthread_t t;
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  int e = create_host_thread(&t, &attr, volume_main, reinterpret_cast<void*>(static_cast<intptr_t>(pair[0])));
+  pthread_attr_destroy(&attr);
+  if (e != 0) {
+    close(pair[0]);
+    close(pair[1]);
+    errno = e;
+    return -1;
+  }
+  return pair[1];
+}
+
 void start() {
   if (g_port <= 0 || g_started.exchange(true)) return;
   pthread_t t;

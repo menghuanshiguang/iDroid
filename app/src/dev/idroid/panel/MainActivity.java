@@ -20,6 +20,10 @@ import android.window.OnBackInvokedDispatcher;
 public final class MainActivity extends Activity {
     private PanelLink link;
     private AudioLink sound;
+    private VolumeLink volume;          // iOS's volume, and the phone's media volume for it
+    private android.media.AudioManager audio;
+    private int maxVolume;
+    private volatile float volumeFromGuest = -1;
     private PanelView panel;
     private HomeReady homeReady;
 
@@ -40,6 +44,8 @@ public final class MainActivity extends Activity {
         getWindow().setAttributes(attrs);
         if (android.os.Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
 
+        audio = getSystemService(android.media.AudioManager.class);
+        maxVolume = Math.max(1, audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC));
         panel = new PanelView(this);
         link = new PanelLink(panel);
         panel.setLink(link);
@@ -155,10 +161,47 @@ public final class MainActivity extends Activity {
         link.start();
         sound = new AudioLink();
         sound.start();
+        volume = new VolumeLink(this::onGuestVolume);
+        volume.start();
+        getContentResolver().registerContentObserver(
+                android.provider.Settings.System.getUriFor("volume_music"), false, volumeObserver);
     }
+
+    /**
+     * iOS's volume: the phone's media volume follows it, and is the only gain the sound gets
+     * (the driver in the guest lets the mix through as it is). The keys go to iOS, so the
+     * volume it shows is the one heard.
+     */
+    private void onGuestVolume(float v) {
+        int step = Math.round(v * maxVolume);
+        if (step < 0) step = 0;
+        if (step > maxVolume) step = maxVolume;
+        if (audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) == step) return;
+        volumeFromGuest = v;
+        audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, step, 0);
+    }
+
+    /** The phone's media volume, wherever it changed (the keys outside iOS, its panel): iOS's
+     *  volume follows, so the two stay the same. */
+    private final android.database.ContentObserver volumeObserver = new android.database.ContentObserver(
+            new android.os.Handler(android.os.Looper.getMainLooper())) {
+        @Override
+        public void onChange(boolean selfChange) {
+            float v = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) / (float) maxVolume;
+            if (volumeFromGuest >= 0 && Math.abs(v - volumeFromGuest) <= 0.5f / maxVolume) {
+                volumeFromGuest = -1;  // the change this app made for the guest
+                return;
+            }
+            volumeFromGuest = -1;
+            VolumeLink l = volume;
+            if (l != null) l.set(v);
+        }
+    };
 
     @Override
     protected void onStop() {
+        getContentResolver().unregisterContentObserver(volumeObserver);
+        if (volume != null) volume.stop();
         sound.stop();
         link.stop();
         homeReady.stop();

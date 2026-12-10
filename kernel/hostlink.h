@@ -94,4 +94,14 @@ void changed(bool shown_by_host = false);
 inline constexpr char kAudioDevice[] = "/dev/idroid-audio";
 int audio_open(bool cloexec);
 
+// The speaker's volume, between the driver in the guest and the app that plays its sound:
+// /dev/idroid-volume, 8-byte records both ways, u32 'IDVL' and f32 volume (0..1). The driver
+// writes one whenever iOS's volume changes; the app writes one to set it. The app reaches
+// them through the link on the panel's port + 2.
+inline constexpr char kVolumeDevice[] = "/dev/idroid-volume";
+inline constexpr uint32_t kVolumeMagic = 0x4C564449;  // 'IDVL'
+int volume_open(bool cloexec);
+void volume_before_fork();
+void volume_after_fork(bool child);
+
 }  // namespace idroid::hostlink

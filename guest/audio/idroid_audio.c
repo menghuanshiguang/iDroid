@@ -13,8 +13,10 @@
 #include <CoreAudio/AudioServerPlugIn.h>
 #include <CoreFoundation/CFPlugInCOM.h>
 #include <CoreFoundation/CoreFoundation.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <mach/mach_time.h>
+#include <poll.h>
 #include <os/log.h>
 #include <pthread.h>
 #include <stddef.h>
@@ -39,6 +41,8 @@ static UInt64 gAnchorHostTime;     // guarded by gLock: host time of sample 0
 static UInt64 gPeriods;            // guarded by gLock: time stamps given so far
 static Float64 gHostTicksPerFrame;
 static int gSpeaker = -1;          // /dev/idroid-audio
+static int gVolumeDev = -1;        // /dev/idroid-volume: the speaker's volume, both ways
+static Float32 gVolume = 0.5f;     // 0..1, as iOS has it; the host's Android plays at it
 
 static const AudioStreamBasicDescription kFormat = {
     .mSampleRate = kSampleRate,
@@ -58,6 +62,55 @@ static const char* fourcc(UInt32 v, char out[5]) {
   }
   out[4] = 0;
   return out;
+}
+
+// ---- the speaker's volume ----
+
+#define kVolumeMagic 0x4C564449  // 'IDVL'
+
+static void volume_changed(void) {
+  if (!gHost) return;
+  AudioObjectPropertyAddress a = {kAudioObjectPropertyVolumeScalar, kAudioObjectPropertyScopeOutput,
+                                  kAudioObjectPropertyElementMain};
+  gHost->PropertiesChanged(gHost, kObjDevice, 1, &a);
+}
+
+// A record to the host: Android's media volume follows (it is the only gain: this driver
+// lets the samples through as the mix makes them).
+static void volume_report(void) {
+  if (gVolumeDev < 0) return;
+  uint8_t r[8];
+  uint32_t magic = kVolumeMagic;
+  memcpy(r, &magic, sizeof magic);
+  memcpy(r + 4, &gVolume, sizeof gVolume);
+  write(gVolumeDev, r, sizeof r);
+}
+
+// The host's records: a volume the app set (Android's, on its way in).
+static void* volume_reader(void* arg) {
+  uint8_t r[8];
+  struct pollfd p = {gVolumeDev, POLLIN, 0};
+  while (poll(&p, 1, -1) > 0) {
+    ssize_t n = read(gVolumeDev, r, sizeof r);
+    if (n == 0) break;
+    if (n < 0) {
+      if (errno == EINTR || errno == EAGAIN) continue;
+      break;
+    }
+    if (n != (ssize_t)sizeof r) continue;
+    uint32_t magic;
+    memcpy(&magic, r, sizeof magic);
+    if (magic != kVolumeMagic) continue;
+    Float32 v;
+    memcpy(&v, r + 4, sizeof v);
+    if (!(v >= 0)) v = 0;
+    if (v > 1) v = 1;
+    if (v != gVolume) {
+      gVolume = v;
+      volume_changed();
+    }
+  }
+  return NULL;
 }
 
 // ---- properties ----
@@ -137,6 +190,7 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
         case kAudioObjectPropertyOwnedObjects:
         case kAudioDevicePropertyStreams: return put_array(kStream, output_side, sizeof(AudioObjectID), inSize, outSize, out);
         case kAudioObjectPropertyControlList: return put_array(kStream, 0, sizeof(AudioObjectID), inSize, outSize, out);
+        case kAudioObjectPropertyVolumeScalar: PUT(Float32, gVolume);
         case kAudioDevicePropertyNominalSampleRate: PUT(Float64, kSampleRate);
         case kAudioDevicePropertyAvailableNominalSampleRates: {
           static const AudioValueRange kRates[1] = {{kSampleRate, kSampleRate}};
@@ -179,6 +233,7 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
         case kAudioStreamPropertyDirection: PUT(UInt32, 0);  // output
         case kAudioStreamPropertyTerminalType: PUT(UInt32, kAudioStreamTerminalTypeSpeaker);
         case kAudioStreamPropertyStartingChannel: PUT(UInt32, 1);
+        case kAudioObjectPropertyVolumeScalar: PUT(Float32, gVolume);
         case kAudioStreamPropertyLatency: PUT(UInt32, 0);
         case kAudioStreamPropertyVirtualFormat:
         case kAudioStreamPropertyPhysicalFormat: PUT(AudioStreamBasicDescription, kFormat);
@@ -196,10 +251,11 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
 }
 
 static bool settable(AudioObjectID object, AudioObjectPropertySelector selector) {
-  if (object == kObjDevice) return selector == kAudioDevicePropertyNominalSampleRate;
+  if (object == kObjDevice)
+    return selector == kAudioDevicePropertyNominalSampleRate || selector == kAudioObjectPropertyVolumeScalar;
   if (object == kObjStream)
     return selector == kAudioStreamPropertyIsActive || selector == kAudioStreamPropertyVirtualFormat ||
-           selector == kAudioStreamPropertyPhysicalFormat;
+           selector == kAudioStreamPropertyPhysicalFormat || selector == kAudioObjectPropertyVolumeScalar;
   return false;
 }
 
@@ -258,6 +314,17 @@ static OSStatus SetPropertyData(AudioServerPlugInDriverRef driver, AudioObjectID
   os_log_debug(gLog, "set '%{public}s' of object %u (%u bytes)", fourcc(address->mSelector, sel), object, inDataSize);
   if (!settable(object, address->mSelector)) return kAudioHardwareUnsupportedOperationError;
   switch (address->mSelector) {
+    case kAudioObjectPropertyVolumeScalar: {
+      if (inDataSize != sizeof(Float32)) return kAudioHardwareBadPropertySizeError;
+      Float32 v = *(const Float32*)inData;
+      if (!(v >= 0)) v = 0;
+      if (v > 1) v = 1;
+      if (v != gVolume) {
+        gVolume = v;
+        volume_report();  // the app's Android media volume follows
+      }
+      return kAudioHardwareNoError;
+    }
     case kAudioDevicePropertyNominalSampleRate:
       if (inDataSize != sizeof(Float64)) return kAudioHardwareBadPropertySizeError;
       return *(const Float64*)inData == kSampleRate ? kAudioHardwareNoError : kAudioHardwareIllegalOperationError;
@@ -301,6 +368,14 @@ static OSStatus Initialize(AudioServerPlugInDriverRef driver, AudioServerPlugInH
   gSpeaker = open("/dev/idroid-audio", O_WRONLY | O_CLOEXEC);
   const UInt32 format[4] = {0x55414449 /* 'IDAU' */, (UInt32)kSampleRate, kChannels, 16};
   if (gSpeaker >= 0) write(gSpeaker, format, sizeof format);
+  // The volume's records: a thread reads what the app sets, and every change here is
+  // reported, the first one included (it is iOS's volume as the system starts).
+  gVolumeDev = open("/dev/idroid-volume", O_RDWR | O_CLOEXEC);
+  if (gVolumeDev >= 0) {
+    pthread_t t;
+    if (pthread_create(&t, NULL, volume_reader, NULL) == 0) pthread_detach(t);
+    volume_report();
+  }
   os_log(gLog, "device '%{public}@', %.0f Hz, %d channels, 16-bit: %{public}s", kDeviceUID, kSampleRate, kChannels,
          gSpeaker >= 0 ? "ready" : "no /dev/idroid-audio, the sound goes nowhere");
   return kAudioHardwareNoError;
