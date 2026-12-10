@@ -15,8 +15,13 @@
 #include <mutex>
 
 #include "log.h"
+#include "signals.h"
 #include "memobj.h"
 #include "shm.h"
+
+namespace idroid {
+extern char g_exe_path[1024];
+}
 
 namespace idroid::vm {
 namespace {
@@ -292,9 +297,27 @@ bool is_heap_tag(uint32_t tag) {
   }
 }
 
+// A guest that asks for gigabytes in one piece (a keyboard's text layout that loops) takes
+// the whole system with it. Such a mapping is refused, far above any guest allocation, and
+// the guest that asked and its frames go to the log.
+static bool refuse_huge(uint64_t len, int prot, const char* what) {
+  constexpr uint64_t kHuge = 1ull << 30;
+  if (len <= kHuge || !(prot & 2)) return false;
+  logf("ikernel: %s (pid %d): refusing a %#llx-byte %s mapping (prot %d)", g_exe_path, getpid(),
+       (unsigned long long)len, what, prot);
+  if (ThreadHost* th = current_thread(); th && th->in_call) {
+    auto& m = th->in_call->uc_mcontext;
+    logf("ikernel: its caller pc %#llx lr %#llx", (unsigned long long)m.pc,
+         (unsigned long long)m.regs[30]);
+    log_guest_frames(m.regs[29]);
+  }
+  return true;
+}
+
 int map_anon(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t flags, int prot) {
   uint64_t len = round_up(size);
   if (!len) return 4;  // KERN_INVALID_ARGUMENT
+  if (refuse_huge(len, prot, "anonymous")) return 3;  // KERN_NO_SPACE
   uint64_t addr = *addr_io;
   uint64_t align = kPage;
   if (mask >= kPage) align = mask + 1;
@@ -327,6 +350,7 @@ int map_anon(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t flags, in
 int protect(uint64_t a, uint64_t size, int prot) {
   uint64_t addr = round_down(a), len = round_up(a + size - addr);
   if (!len) return 0;
+  if (refuse_huge(len, prot, "protection")) return 1;
   if (!range_in_guest(addr, len)) return 1;
   if (prot & PROT_WRITE) note_ro_cache_write(addr, len);
   memobj::on_protect(addr, len, prot);

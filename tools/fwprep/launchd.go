@@ -15,7 +15,7 @@ import (
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v5\n"
+const launchdPruneVersion = "p1-2-v6\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -233,8 +233,6 @@ var launchdDisabledLabels = []string{
 	// Widgets / Spotlight / Accessibility / Background indexers.
 	"com.apple.chronod",
 	"com.apple.searchd",
-	"com.apple.AccessibilityUIServer",
-	"com.apple.accessibility.axassetsd",
 	"com.apple.corespotlightservice",
 	"com.apple.spotlight.IndexAgent",
 	"com.apple.siriappintentsd",

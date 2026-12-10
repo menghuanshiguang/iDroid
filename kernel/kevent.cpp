@@ -13,6 +13,7 @@
 #include <new>
 #include <climits>
 #include <cstring>
+#include <cstdlib>
 #include <ctime>
 
 #include "commpage.h"
@@ -26,6 +27,10 @@
 #include "signals.h"
 #include "threads.h"
 #include "vm.h"
+
+namespace idroid {
+extern char g_exe_path[1024];
+}
 
 namespace idroid::kevent {
 namespace {
@@ -426,6 +431,37 @@ void dump_file_watch() {
   dump_all_threads();
 }
 
+// An app writing gigabytes (a keyboard's text layout that loops) takes the system with it.
+// Past 1.6 GB resident and still growing, its threads go to the log and this process ends
+// rather than the system.
+void memory_watchdog() {
+  static uint64_t last_pages = 0;
+  static bool fired = false;
+  if (fired) return;
+  int fd = open("/proc/self/statm", O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return;
+  char buf[128];
+  ssize_t n = read(fd, buf, sizeof buf - 1);
+  close(fd);
+  if (n <= 0) return;
+  buf[n] = 0;
+  char* p = strchr(buf, ' ');
+  if (!p) return;
+  const uint64_t pages = strtoull(p + 1, nullptr, 10);
+  const uint64_t page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+  const uint64_t mb = (pages * page) >> 20;
+  if (mb >= 1600 && pages > last_pages) {
+    fired = true;
+    logf("ikernel: %s (pid %d): %llu MB resident and growing; dumping the threads and ending this process",
+         g_exe_path, getpid(), static_cast<unsigned long long>(mb));
+    dump_all_threads();
+    struct timespec ts = {2, 0};
+    nanosleep(&ts, nullptr);
+    _exit(137);
+  }
+  last_pages = pages;
+}
+
 void* timer_main(void*) {
   uint64_t watchdog_at = 0;
   while (true) {
@@ -458,6 +494,7 @@ void* timer_main(void*) {
         wl_watchdog();
         hang_watchdog();
         dump_file_watch();
+        memory_watchdog();
         watchdog_at = now_abs() + sec;
       }
       if (next == UINT64_MAX || next > watchdog_at) next = watchdog_at;
