@@ -162,10 +162,13 @@ public final class MainActivity extends Activity {
         link.start();
         sound = new AudioLink();
         sound.start();
-        volume = new VolumeLink(new java.io.File(getFilesDir(), "volume.sock").getPath(), this::onGuestVolume);
+        volume = new VolumeLink(new java.io.File(getFilesDir(), "volume.sock").getPath(), new VolumeLink.Listener() {
+            @Override public void onVolume(float v) { onGuestVolume(v); }
+            @Override public void onConnected() { volumeHandler.post(() -> sendPhoneVolume(true)); }
+        });
         volume.start();
         polling = true;
-        sendPhoneVolume();  // the phone's volume now, before the first second passes
+        sendPhoneVolume(true);  // the phone's volume now, before the first second passes
         volumeHandler.postDelayed(volumePoll, 1000);
     }
 
@@ -186,6 +189,7 @@ public final class MainActivity extends Activity {
 
     private final android.os.Handler volumeHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private boolean polling;
+    private float volumeSent = -1;
 
     /** The phone's media volume, taken to iOS when it changes. The stream is read a second:
      *  from Android 10 the volume is kept per output device, and no public callback or
@@ -193,12 +197,12 @@ public final class MainActivity extends Activity {
     private final Runnable volumePoll = new Runnable() {
         @Override
         public void run() {
-            sendPhoneVolume();
+            sendPhoneVolume(false);
             if (polling) volumeHandler.postDelayed(this, 1000);
         }
     };
 
-    private void sendPhoneVolume() {
+    private void sendPhoneVolume(boolean force) {
         int step = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC);
         // Just after a change from the guest, the stream may still read the old value: send
         // nothing then, or the old one would go back and undo the guest's change.
@@ -207,10 +211,13 @@ public final class MainActivity extends Activity {
             return;
         }
         volumeFromGuestStep = -1;
-        // Sent every second, not only on a change: a link the app reconnects must learn the
-        // phone's volume again, and eight bytes a second are nothing.
+        float v = step / (float) maxVolume;
+        // Only a change goes out (a link that comes up is told the current value by
+        // onConnected): a sample read every second must not undo a change from the guest.
+        if (!force && volumeSent >= 0 && Math.abs(v - volumeSent) <= 0.5f / maxVolume) return;
+        volumeSent = v;
         VolumeLink l = volume;
-        if (l != null) l.set(step / (float) maxVolume);
+        if (l != null) l.set(v);
     }
 
     @Override

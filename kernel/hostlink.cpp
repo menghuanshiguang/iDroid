@@ -456,7 +456,11 @@ void* audio_main(void* arg) {
 int audio_open(bool cloexec) {
   // Records, so that a write is taken whole or not at all.
   int pair[2];
-  if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) != 0) return -1;
+  if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) != 0) {
+    std::lock_guard<std::mutex> hold(g_volume_fds_lock);
+    g_volume_opening = false;
+    return -1;
+  }
   fcntl(pair[1], F_SETFL, fcntl(pair[1], F_GETFL) | O_NONBLOCK);
   if (!cloexec) fcntl(pair[1], F_SETFD, 0);
   pthread_t t;
@@ -468,6 +472,10 @@ int audio_open(bool cloexec) {
   if (e != 0) {
     close(pair[0]);
     close(pair[1]);
+    {
+      std::lock_guard<std::mutex> hold(g_volume_fds_lock);
+      g_volume_opening = false;
+    }
     errno = e;
     return -1;
   }
@@ -479,7 +487,8 @@ int audio_open(bool cloexec) {
 const char* g_volume_socket = nullptr;  // beside the root: the app connects there
 
 std::mutex g_volume_fds_lock;
-int g_volume_listener = -1;  // the link's listener, closed in forked children
+int g_volume_listener = -1;   // the link's listener, closed in forked children
+bool g_volume_opening = false;  // a listener is on its way (the check and the bind are apart)
 
 void volume_before_fork() { g_volume_fds_lock.lock(); }
 
@@ -516,10 +525,17 @@ void* volume_main(void* arg) {
       if (ls >= 0) close(ls);
       ls = -1;
     } else {
+      std::lock_guard<std::mutex> hold(g_volume_fds_lock);
+      g_volume_opening = false;
       logf("ikernel: volume link on %s", g_volume_socket);
     }
   }
+  if (ls < 0) {
+    std::lock_guard<std::mutex> hold(g_volume_fds_lock);
+    g_volume_opening = false;  // no socket at all: the name is free again
+  }
   int client = -1;
+  bool guest_gone = false;  // the driver closed its end: ours may be closed then
   int have = 0;  // the client's record, as it arrives
   uint8_t record[8];   // from the guest
   uint8_t inrec[8];    // from the client, kept while it is partial
@@ -548,7 +564,10 @@ void* volume_main(void* arg) {
     }
     if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
       ssize_t n = read(in, record, sizeof record);
-      if (n == 0) break;  // the driver closed the device: nothing left to relay
+      if (n == 0) {  // the driver closed the device: nothing left to relay
+        guest_gone = true;
+        break;
+      }
       if (n < 0 && errno != EAGAIN && errno != EINTR) continue;  // a record lost, not the link
       if (n == static_cast<ssize_t>(sizeof record)) {
         uint32_t magic;
@@ -556,7 +575,7 @@ void* volume_main(void* arg) {
         if (magic == kVolumeMagic && client >= 0) {
           // Never wait on the app: a record that cannot go now is the app's to miss, not the
           // driver's to stall on.
-          if (send(client, record, sizeof record, MSG_DONTWAIT) < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+          if (send(client, record, sizeof record, MSG_DONTWAIT | MSG_NOSIGNAL) < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
             close(client);
             client = -1;
           }
@@ -571,7 +590,7 @@ void* volume_main(void* arg) {
           uint32_t magic;
           memcpy(&magic, inrec, 4);
           // Never wait on the guest's device either: a record it cannot take now is dropped.
-          if (magic == kVolumeMagic) send(in, inrec, sizeof inrec, MSG_DONTWAIT);
+          if (magic == kVolumeMagic) send(in, inrec, sizeof inrec, MSG_DONTWAIT | MSG_NOSIGNAL);
           have = 0;
         }
       } else if (n == 0) {
@@ -591,18 +610,20 @@ void* volume_main(void* arg) {
     if (g_volume_listener == ls) g_volume_listener = -1;
     if (ls >= 0) close(ls);
   }
-  // The device's end stays open: it is the driver's, and a close here would be a write of
-  // its that fails. The process ends it with everything else.
+  // Ours is closed only when the driver closed its own end: while the driver lives, a close
+  // here is a write of its that fails (and, with a signal, its end).
+  if (guest_gone) close(in);
   return nullptr;
 }
 
 int volume_open(bool cloexec) {
   {
     std::lock_guard<std::mutex> hold(g_volume_fds_lock);
-    if (g_volume_listener >= 0) {  // a second open would take the socket from the first
+    if (g_volume_listener >= 0 || g_volume_opening) {  // a second open would take the socket
       errno = EBUSY;
       return -1;
     }
+    g_volume_opening = true;
   }
   int pair[2];
   if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) != 0) return -1;
