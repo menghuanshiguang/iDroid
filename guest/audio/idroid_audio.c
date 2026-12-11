@@ -24,7 +24,7 @@
 #include <string.h>
 #include <unistd.h>
 
-enum { kObjPlugIn = kAudioObjectPlugInObject, kObjDevice = 2, kObjStream = 3 };
+enum { kObjPlugIn = kAudioObjectPlugInObject, kObjDevice = 2, kObjStream = 3, kObjControl = 4 };
 
 #define kDeviceUID CFSTR("Speaker")
 #define kSampleRate 48000.0
@@ -70,6 +70,31 @@ static const char* fourcc(UInt32 v, char out[5]) {
 
 #define kVolumeMagic 0x4C564449  // 'IDVL'
 
+#ifndef kAudioVolumeControlClassID
+#define kAudioVolumeControlClassID 'volm'
+#endif
+#ifndef kAudioLevelControlPropertyScalarValue
+#define kAudioLevelControlPropertyScalarValue 'lvl '
+#endif
+#ifndef kAudioLevelControlPropertyDecibelValue
+#define kAudioLevelControlPropertyDecibelValue 'dbvl'
+#endif
+#ifndef kAudioLevelControlPropertyDecibelRange
+#define kAudioLevelControlPropertyDecibelRange 'dbdr'
+#endif
+#ifndef kAudioLevelControlPropertyConvertScalarToDecibels
+#define kAudioLevelControlPropertyConvertScalarToDecibels 's2db'
+#endif
+#ifndef kAudioLevelControlPropertyConvertDecibelsToScalar
+#define kAudioLevelControlPropertyConvertDecibelsToScalar 'db2s'
+#endif
+#ifndef kAudioControlPropertyScope
+#define kAudioControlPropertyScope 'scp '
+#endif
+#ifndef kAudioControlPropertyElement
+#define kAudioControlPropertyElement 'elmt'
+#endif
+
 // The iOS SDK's AudioHardware may not name these (they are macOS's spellings).
 #ifndef kAudioObjectPropertyVolumeScalar
 #define kAudioObjectPropertyVolumeScalar 'volm'
@@ -77,6 +102,13 @@ static const char* fourcc(UInt32 v, char out[5]) {
 #ifndef kAudioObjectPropertyElementMain
 #define kAudioObjectPropertyElementMain 0
 #endif
+
+static Float32 volume_to_db(Float32 v) {
+  if (!(v > 0)) return -96.0f;
+  if (v > 1) v = 1;
+  double db = 20.0 * log10((double)v);
+  return db < -96.0 ? -96.0f : (Float32)db;
+}
 
 static void volume_changed(void) {
   if (!gHost) return;
@@ -90,6 +122,13 @@ static void volume_changed(void) {
   };
   gHost->PropertiesChanged(gHost, kObjDevice, 4, a);
   gHost->PropertiesChanged(gHost, kObjStream, 4, a);
+  // The control the HAL looks for: its own level properties.
+  AudioObjectPropertyAddress c[3] = {
+      {kAudioLevelControlPropertyScalarValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain},
+      {kAudioLevelControlPropertyDecibelValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain},
+      {kAudioControlPropertyScope, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain},
+  };
+  gHost->PropertiesChanged(gHost, kObjControl, 3, c);
 }
 
 // A record to the host: Android's media volume follows (it is the only gain: this driver
@@ -205,6 +244,10 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
         case kAudioDevicePropertyModelUID: PUT(CFStringRef, CFSTR("iDroidAudio"));
         case kAudioDevicePropertyTransportType: PUT(UInt32, kAudioDeviceTransportTypeBuiltIn);
         case kAudioDevicePropertyRelatedDevices: return put_array(kDevice, 1, sizeof(AudioObjectID), inSize, outSize, out);
+        case kAudioObjectPropertyControlList: {
+          static const AudioObjectID kControls[1] = {kObjControl};
+          return put_array(kControls, 1, sizeof(AudioObjectID), inSize, outSize, out);
+        }
         case kAudioDevicePropertyClockDomain: PUT(UInt32, 0);
         case kAudioDevicePropertyDeviceIsAlive: PUT(UInt32, 1);
         case kAudioDevicePropertyDeviceIsRunning: {
@@ -219,7 +262,6 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
         case kAudioDevicePropertySafetyOffset: PUT(UInt32, 0);
         case kAudioObjectPropertyOwnedObjects:
         case kAudioDevicePropertyStreams: return put_array(kStream, output_side, sizeof(AudioObjectID), inSize, outSize, out);
-        case kAudioObjectPropertyControlList: return put_array(kStream, 0, sizeof(AudioObjectID), inSize, outSize, out);
         case kAudioObjectPropertyVolumeScalar: {
           Float32 v;
           pthread_mutex_lock(&gVolumeLock);
@@ -259,6 +301,51 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
         }
       }
       break;
+    case kObjControl:
+      switch (a->mSelector) {
+        case kAudioObjectPropertyBaseClass: PUT(AudioClassID, kAudioObjectClassID);
+        case kAudioObjectPropertyClass: PUT(AudioClassID, kAudioVolumeControlClassID);
+        case kAudioObjectPropertyOwner: PUT(AudioObjectID, kObjDevice);
+        case kAudioObjectPropertyOwnedObjects: return put_array(kStream, 0, sizeof(AudioObjectID), inSize, outSize, out);
+        case kAudioControlPropertyScope: PUT(AudioObjectPropertyScope, kAudioObjectPropertyScopeOutput);
+        case kAudioControlPropertyElement: PUT(AudioObjectPropertyElement, kAudioObjectPropertyElementMain);
+        case kAudioLevelControlPropertyScalarValue: {
+          Float32 v;
+          pthread_mutex_lock(&gVolumeLock);
+          v = gVolume;
+          pthread_mutex_unlock(&gVolumeLock);
+          PUT(Float32, v);
+        }
+        case kAudioLevelControlPropertyDecibelValue: {
+          Float32 v;
+          pthread_mutex_lock(&gVolumeLock);
+          v = gVolume;
+          pthread_mutex_unlock(&gVolumeLock);
+          PUT(Float32, volume_to_db(v));
+        }
+        case kAudioLevelControlPropertyDecibelRange: {
+          static const AudioValueRange kRange = {-96.0, 0.0};
+          *outSize = sizeof kRange;
+          if (out) {
+            if (inSize < sizeof kRange) return kAudioHardwareBadPropertySizeError;
+            memcpy(out, &kRange, sizeof kRange);
+          }
+          return kAudioHardwareNoError;
+        }
+        case kAudioLevelControlPropertyConvertScalarToDecibels: {
+          if (inSize < sizeof(Float32)) return kAudioHardwareBadPropertySizeError;
+          Float32 v = *(const Float32*)inData;
+          PUT(Float32, volume_to_db(v));
+        }
+        case kAudioLevelControlPropertyConvertDecibelsToScalar: {
+          if (inSize < sizeof(Float32)) return kAudioHardwareBadPropertySizeError;
+          Float32 db = *(const Float32*)inData;
+          Float32 v = db <= -96.0f ? 0.0f : (Float32)pow(10.0, db / 20.0);
+          PUT(Float32, v > 1.0f ? 1.0f : v);
+        }
+        default: break;
+      }
+      break;
     case kObjStream:
       switch (a->mSelector) {
         case kAudioObjectPropertyBaseClass: PUT(AudioClassID, kAudioObjectClassID);
@@ -295,6 +382,8 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
 static bool settable(AudioObjectID object, AudioObjectPropertySelector selector) {
   if (object == kObjDevice)
     return selector == kAudioDevicePropertyNominalSampleRate || selector == kAudioObjectPropertyVolumeScalar;
+  if (object == kObjControl)
+    return selector == kAudioLevelControlPropertyScalarValue || selector == kAudioLevelControlPropertyDecibelValue;
   if (object == kObjStream)
     return selector == kAudioStreamPropertyIsActive || selector == kAudioStreamPropertyVirtualFormat ||
            selector == kAudioStreamPropertyPhysicalFormat || selector == kAudioObjectPropertyVolumeScalar;
@@ -356,6 +445,19 @@ static OSStatus SetPropertyData(AudioServerPlugInDriverRef driver, AudioObjectID
   os_log_debug(gLog, "set '%{public}s' of object %u (%u bytes)", fourcc(address->mSelector, sel), object, inDataSize);
   if (!settable(object, address->mSelector)) return kAudioHardwareUnsupportedOperationError;
   switch (address->mSelector) {
+    case kAudioLevelControlPropertyDecibelValue: {
+      if (inDataSize != sizeof(Float32)) return kAudioHardwareBadPropertySizeError;
+      Float32 db = *(const Float32*)inData;
+      Float32 v = db <= -96.0f ? 0.0f : (Float32)pow(10.0, db / 20.0);
+      if (v > 1) v = 1;
+      bool changed = false;
+      pthread_mutex_lock(&gVolumeLock);
+      if (v != gVolume) { gVolume = v; changed = true; }
+      pthread_mutex_unlock(&gVolumeLock);
+      if (changed) { volume_report(); volume_changed(); }
+      return kAudioHardwareNoError;
+    }
+    case kAudioLevelControlPropertyScalarValue:
     case kAudioObjectPropertyVolumeScalar: {
       if (inDataSize != sizeof(Float32)) return kAudioHardwareBadPropertySizeError;
       Float32 v = *(const Float32*)inData;
