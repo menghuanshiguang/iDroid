@@ -96,23 +96,33 @@ static float system_volume(void) {
 }
 
 // Setting it is MediaExperience's too: the preference file alone is mediaserverd's to write.
-static id gAVController;
+// Declared here: the audio plug-in is plain C, and the Objective-C runtime's headers are not
+// part of every SDK the driver is built with.
+typedef void* ObjcId;
+typedef void* ObjcSel;
+extern void* dlopen(const char* path, int mode);
+extern ObjcId objc_msgSend(ObjcId self, ObjcSel op, ...);
+extern ObjcId objc_getClass(const char* name);
+extern ObjcSel sel_registerName(const char* name);
+
+static ObjcId gAVController;
 static bool gAVTried;
 
 static bool av_ready(void) {
   if (gAVTried) return gAVController != NULL;
   gAVTried = true;
-  if (!dlopen("/System/Library/PrivateFrameworks/MediaExperience.framework/MediaExperience", RTLD_LAZY)) return false;
-  Class cls = objc_getClass("AVSystemController");
+  if (!dlopen("/System/Library/PrivateFrameworks/MediaExperience.framework/MediaExperience", 1 /* RTLD_LAZY */))
+    return false;
+  ObjcId cls = objc_getClass("AVSystemController");
   if (!cls) return false;
-  gAVController = ((id(*)(id, SEL))objc_msgSend)((id)cls, sel_registerName("sharedAVSystemController"));
+  gAVController = ((ObjcId(*)(ObjcId, ObjcSel))objc_msgSend)(cls, sel_registerName("sharedAVSystemController"));
   return gAVController != NULL;
 }
 
 static void system_volume_set(float v) {
   if (!av_ready()) return;
-  ((void(*)(id, SEL, float, id))objc_msgSend)(gAVController, sel_registerName("setVolumeTo:forCategory:"), v,
-                                              (id)CFSTR("Audio/Video"));
+  ((void(*)(ObjcId, ObjcSel, float, ObjcId))objc_msgSend)(gAVController, sel_registerName("setVolumeTo:forCategory:"),
+                                                          v, (ObjcId)CFSTR("Audio/Video"));
 }
 
 static void volume_report(float v) {
