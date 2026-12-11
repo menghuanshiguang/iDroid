@@ -78,6 +78,30 @@ static const char* fourcc(UInt32 v, char out[5]) {
 #define kAudioObjectPropertyElementMain 0
 #endif
 
+// iOS keeps its system volume here (MediaExperience), not in the HAL: the speaker's
+// 'Speaker~Speaker' entry, 'Audio/Video' scalar. A CoreAudio property on our device is never
+// asked for it — measured with a probe: the HAL reads the control's class only.
+#define kVolumeDomain CFSTR("com.apple.mediaexperience")
+#define kVolumeDeviceKey CFSTR("Speaker~Speaker")
+#define kVolumeValueKey CFSTR("Audio/Video")
+
+static float system_volume(void) {
+  CFPropertyListRef volumes = CFPreferencesCopyAppValue(CFSTR("volumes"), kVolumeDomain);
+  float out = -1;
+  if (volumes && CFGetTypeID(volumes) == CFDictionaryGetTypeID()) {
+    CFTypeRef device = CFDictionaryGetValue(volumes, kVolumeDeviceKey);
+    if (device && CFGetTypeID(device) == CFDictionaryGetTypeID()) {
+      CFTypeRef value = CFDictionaryGetValue(device, kVolumeValueKey);
+      if (value && CFGetTypeID(value) == CFNumberGetTypeID()) {
+        float f = -1;
+        if (CFNumberGetValue(value, kCFNumberFloat32Type, &f)) out = f;
+      }
+    }
+  }
+  if (volumes) CFRelease(volumes);
+  return out;
+}
+
 static void volume_changed(void) {
   if (!gHost) return;
   // The device and the stream, and per channel as well: a listener is told the addresses it
@@ -112,11 +136,20 @@ static void* volume_reader(void* arg) {
   uint8_t r[8];
   struct pollfd p = {gVolumeDev, POLLIN, 0};
   while (true) {
-    int ready = poll(&p, 1, -1);
+    int ready = poll(&p, 1, 500);  // also the system volume's pace
     if (ready < 0) {
       if (errno == EINTR) continue;  // a signal (a thread dump's) is not the link's end
       break;
     }
+    float sys = system_volume();
+    if (sys >= 0 && (sys > gVolume ? sys - gVolume : gVolume - sys) > 0.002f) {
+      pthread_mutex_lock(&gVolumeLock);
+      gVolume = sys;
+      pthread_mutex_unlock(&gVolumeLock);
+      volume_report();   // the app's Android media volume follows
+      volume_changed();
+    }
+    if (ready == 0) continue;
     ssize_t n = read(gVolumeDev, r, sizeof r);
     if (n == 0) break;
     if (n < 0) {
@@ -422,8 +455,11 @@ static OSStatus Initialize(AudioServerPlugInDriverRef driver, AudioServerPlugInH
   // reported, the first one included (it is iOS's volume as the system starts).
   gVolumeDev = open("/dev/idroid-volume", O_RDWR | O_CLOEXEC);
   if (gVolumeDev >= 0) {
+    float sys = system_volume();
+    if (sys >= 0) gVolume = sys;
     pthread_t t;
     if (pthread_create(&t, NULL, volume_reader, NULL) == 0) pthread_detach(t);
+    if (sys >= 0) volume_report();  // what iOS has, so the phone follows it from the start
     // Nothing is reported until the system sets the volume: a made-up default here would
     // set the phone's media volume to it (and unmute a phone the user muted).
   }
