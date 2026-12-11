@@ -344,7 +344,8 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (Device.current(this) == Device.PHONE) stopService(new android.content.Intent(this, VolumeService.class));
+        // Whatever the settings say now, the service this activity started is not the watch's.
+        stopService(new android.content.Intent(this, VolumeService.class));
         super.onDestroy();
     }
 }

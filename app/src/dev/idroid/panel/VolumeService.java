@@ -50,26 +50,12 @@ public final class VolumeService extends Service {
     private final Runnable poll = new Runnable() {
         @Override
         public void run() {
-            sendPhoneVolume();
+            // Only while iDroid is behind: in front, the volume keys are iOS's and its HUD is
+            // what they change; the phone's own stream is not touched then.
+            if (!visible) sendPhoneVolume();
             handler.postDelayed(this, 1000);
         }
     };
-
-    /** An output came or went: the new one may have a step of its own, so the latest word —
-     *  the phone's if it moved last, iOS's otherwise — is applied again. */
-    private final AudioDeviceCallback devices = new AudioDeviceCallback() {
-        @Override public void onAudioDevicesAdded(AudioDeviceInfo[] added) { afterRouteChange(); }
-        @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) { afterRouteChange(); }
-    };
-
-    private void afterRouteChange() {
-        if (sentAt > guestAt) {
-            sentVolume = -1;  // the phone's level is the latest: it goes out again
-            sendPhoneVolume();
-        } else {
-            applyGuestVolume();
-        }
-    }
 
     /** A change made while this app is not in front: the broadcast brings the process back. */
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
@@ -97,7 +83,6 @@ public final class VolumeService extends Service {
                 .build());
         link = new VolumeLink(new File(getFilesDir(), "volume.sock").getPath(), this::onGuestVolume);
         link.start();
-        audio.registerAudioDeviceCallback(devices, handler);
         registerReceiver(receiver, new IntentFilter(VOLUME_CHANGED));
         handler.postDelayed(poll, 1000);
     }
@@ -106,7 +91,6 @@ public final class VolumeService extends Service {
     public void onDestroy() {
         handler.removeCallbacks(poll);
         try { unregisterReceiver(receiver); } catch (IllegalArgumentException ignored) { }
-        audio.unregisterAudioDeviceCallback(devices);
         if (link != null) link.stop();
         super.onDestroy();
     }
