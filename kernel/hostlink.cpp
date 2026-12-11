@@ -488,6 +488,156 @@ int audio_open(bool cloexec) {
   return pair[1];
 }
 
+// ---- the speaker's volume ----
+
+const char* g_volume_socket = nullptr;  // beside the root: the app connects there
+
+std::mutex g_volume_fds_lock;
+int g_volume_listener = -1;     // the link's listener, closed in forked children
+bool g_volume_opening = false;  // the check and the bind are apart
+
+void volume_before_fork() { g_volume_fds_lock.lock(); }
+
+void volume_after_fork(bool child) {
+  if (child && g_volume_listener >= 0) {
+    close(g_volume_listener);
+    g_volume_listener = -1;
+  }
+  g_volume_fds_lock.unlock();
+}
+
+// The guest's records, to the app that plays the sound: nothing comes back.
+void* volume_main(void* arg) {
+  const int in = static_cast<int>(reinterpret_cast<intptr_t>(arg));
+  int ls = -1;
+  if (g_volume_socket) {
+    ls = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (ls >= 0) {
+      std::lock_guard<std::mutex> hold(g_volume_fds_lock);
+      g_volume_listener = ls;
+    }
+    sockaddr_un sa{};
+    sa.sun_family = AF_UNIX;
+    snprintf(sa.sun_path, sizeof sa.sun_path, "%s", g_volume_socket);
+    // A socket an earlier boot left is replaced only if nothing answers at it.
+    auto bind_here = [&]() {
+      if (bind(ls, reinterpret_cast<sockaddr*>(&sa), sizeof sa) == 0) return true;
+      if (errno != EADDRINUSE) return false;
+      struct stat st{};
+      if (lstat(g_volume_socket, &st) != 0 || !S_ISSOCK(st.st_mode)) return false;
+      int probe = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+      bool alive = probe >= 0 && connect(probe, reinterpret_cast<sockaddr*>(&sa), sizeof sa) == 0;
+      if (probe >= 0) close(probe);
+      if (alive) return false;  // a listener serves the app: not ours to take
+      unlink(g_volume_socket);
+      return bind(ls, reinterpret_cast<sockaddr*>(&sa), sizeof sa) == 0;
+    };
+    if (ls < 0 || !bind_here() || listen(ls, 1) != 0) {
+      logf("ikernel: volume link: cannot listen on %s: errno %d", g_volume_socket, errno);
+      std::lock_guard<std::mutex> hold(g_volume_fds_lock);
+      if (g_volume_listener == ls) g_volume_listener = -1;
+      if (ls >= 0) close(ls);
+      ls = -1;
+    } else {
+      std::lock_guard<std::mutex> hold(g_volume_fds_lock);
+      g_volume_opening = false;
+      logf("ikernel: volume link on %s", g_volume_socket);
+    }
+  }
+  if (ls < 0) {
+    std::lock_guard<std::mutex> hold(g_volume_fds_lock);
+    g_volume_opening = false;  // no socket at all: the name is free again
+  }
+  int client = -1;
+  uint8_t record[8];
+  while (true) {
+    pollfd fds[3] = {{in, POLLIN, 0}, {ls, POLLIN, 0}, {client, POLLHUP | POLLERR, 0}};
+    if (poll(fds, 3, -1) < 0) {
+      if (errno == EINTR) continue;
+      break;
+    }
+    if (ls >= 0 && (fds[1].revents & POLLIN)) {
+      int fd = accept4(ls, nullptr, nullptr, SOCK_CLOEXEC);
+      if (fd >= 0) {
+        ucred peer{};
+        socklen_t len = sizeof peer;
+        // The app's user and no other: the socket is in the app's own directory.
+        if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) != 0 || peer.uid != getuid()) {
+          close(fd);
+        } else {
+          if (client >= 0) close(client);
+          client = fd;
+          fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+        }
+      }
+    }
+    if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+      ssize_t n = read(in, record, sizeof record);
+      if (n == 0) break;  // the driver closed the device: nothing left to relay
+      if (n < 0 && errno != EAGAIN && errno != EINTR) continue;
+      if (n == static_cast<ssize_t>(sizeof record) && client >= 0) {
+        uint32_t magic;
+        memcpy(&magic, record, 4);
+        // Never wait on the app: a record it cannot take now is the app's to miss, not the
+        // driver's to stall on.
+        if (magic == kVolumeMagic && send(client, record, sizeof record, MSG_DONTWAIT | MSG_NOSIGNAL) < 0 &&
+            errno != EAGAIN && errno != EWOULDBLOCK) {
+          close(client);
+          client = -1;
+        }
+      }
+    }
+    if (client >= 0 && (fds[2].revents & (POLLHUP | POLLERR))) {
+      close(client);
+      client = -1;
+    }
+  }
+  if (client >= 0) close(client);
+  {
+    std::lock_guard<std::mutex> hold(g_volume_fds_lock);
+    if (g_volume_listener == ls) g_volume_listener = -1;
+    if (ls >= 0) close(ls);
+  }
+  close(in);
+  return nullptr;
+}
+
+int volume_open(bool cloexec) {
+  {
+    std::lock_guard<std::mutex> hold(g_volume_fds_lock);
+    if (g_volume_listener >= 0 || g_volume_opening) {  // a second open would take the socket
+      errno = EBUSY;
+      return -1;
+    }
+    g_volume_opening = true;
+  }
+  int pair[2];
+  if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) != 0) {
+    std::lock_guard<std::mutex> hold(g_volume_fds_lock);
+    g_volume_opening = false;
+    return -1;
+  }
+  fcntl(pair[1], F_SETFL, fcntl(pair[1], F_GETFL) | O_NONBLOCK);
+  if (!cloexec) fcntl(pair[1], F_SETFD, 0);
+  pthread_t t;
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  int e = create_host_thread(&t, &attr, volume_main, reinterpret_cast<void*>(static_cast<intptr_t>(pair[0])));
+  pthread_attr_destroy(&attr);
+  if (e != 0) {
+    close(pair[0]);
+    close(pair[1]);
+    {
+      std::lock_guard<std::mutex> hold(g_volume_fds_lock);
+      g_volume_opening = false;
+    }
+    errno = e;
+    return -1;
+  }
+  return pair[1];
+}
+
 void start() {
   if (g_port <= 0 || g_started.exchange(true)) return;
   pthread_t t;

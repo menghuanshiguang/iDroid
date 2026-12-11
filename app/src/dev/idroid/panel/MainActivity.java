@@ -26,6 +26,9 @@ public final class MainActivity extends Activity {
     private PanelLink link;
     private AudioLink sound;
     private CameraLink camera;
+    private VolumeLink volume;          // iOS's volume, for the phone's media volume
+    private android.media.AudioManager audio;
+    private int maxVolume;
     private PanelView panel;
     private HomeReady homeReady;
     private final Runnable reapplyImmersive = () -> {
@@ -49,6 +52,8 @@ public final class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 28) configureDisplayCutout();
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
 
+        audio = getSystemService(android.media.AudioManager.class);
+        maxVolume = Math.max(1, audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC));
         panel = new PanelView(this);
         link = new PanelLink(panel);
         panel.setLink(link);
@@ -247,6 +252,8 @@ public final class MainActivity extends Activity {
         sound.start();
         try { camera = new CameraLink(this); }
         catch (java.io.IOException e) { android.util.Log.w("iDroidCamera", "Cannot serve camera", e); }
+        volume = new VolumeLink(new java.io.File(getFilesDir(), "volume.sock").getPath(), this::onGuestVolume);
+        volume.start();
     }
 
     @Override
@@ -256,9 +263,22 @@ public final class MainActivity extends Activity {
             camera.permissionResult(results.length != 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
     }
 
+    /**
+     * iOS's volume: the phone's media volume follows it, so the sound heard is the volume the
+     * iOS HUD shows (the keys are iOS's, and its HUD is the one that appears).
+     */
+    private void onGuestVolume(float v) {
+        int step = Math.round(v * maxVolume);
+        if (step < 0) step = 0;
+        if (step > maxVolume) step = maxVolume;
+        if (audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) != step)
+            audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, step, 0);
+    }
+
     @Override
     protected void onStop() {
         if (camera != null) { camera.close(); camera = null; }
+        if (volume != null) volume.stop();
         sound.stop();
         link.stop();
         homeReady.stop();

@@ -12,12 +12,14 @@
 // the device but that.
 #include <CoreAudio/AudioServerPlugIn.h>
 #include <CoreFoundation/CFPlugInCOM.h>
+#include <CoreFoundation/CFPreferences.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <fcntl.h>
 #include <mach/mach_time.h>
 #include <os/log.h>
 #include <pthread.h>
 #include <stddef.h>
+#include <signal.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -39,6 +41,8 @@ static UInt64 gAnchorHostTime;     // guarded by gLock: host time of sample 0
 static UInt64 gPeriods;            // guarded by gLock: time stamps given so far
 static Float64 gHostTicksPerFrame;
 static int gSpeaker = -1;          // /dev/idroid-audio
+static int gVolumeDev = -1;        // /dev/idroid-volume: iOS's volume, one record a change
+static float gVolume = -1;         // what iOS has; -1 until the first reading
 
 static const AudioStreamBasicDescription kFormat = {
     .mSampleRate = kSampleRate,
@@ -58,6 +62,61 @@ static const char* fourcc(UInt32 v, char out[5]) {
   }
   out[4] = 0;
   return out;
+}
+
+// ---- the system volume ----
+
+// The volume the HUD shows is MediaExperience's, not the HAL's: measured with a probe, the
+// audio server reads a control's class and never its level, and the scalar lives in
+// com.apple.mediaexperience's 'volumes' -> 'Speaker~Speaker' -> 'Audio/Video'. A record goes
+// to /dev/idroid-volume when it changes, and the app sets the phone's media volume to it.
+#define kVolumeMagic 0x4C564449  // 'IDVL'
+#define kVolumeDomain CFSTR("com.apple.mediaexperience")
+#define kVolumeDeviceKey CFSTR("Speaker~Speaker")
+#define kVolumeValueKey CFSTR("Audio/Video")
+
+static float system_volume(void) {
+  CFPropertyListRef volumes = CFPreferencesCopyAppValue(CFSTR("volumes"), kVolumeDomain);
+  float out = -1;
+  if (volumes && CFGetTypeID(volumes) == CFDictionaryGetTypeID()) {
+    CFTypeRef device = CFDictionaryGetValue(volumes, kVolumeDeviceKey);
+    if (device && CFGetTypeID(device) == CFDictionaryGetTypeID()) {
+      CFTypeRef value = CFDictionaryGetValue(device, kVolumeValueKey);
+      if (value && CFGetTypeID(value) == CFNumberGetTypeID()) {
+        float f = -1;
+        if (CFNumberGetValue(value, kCFNumberFloat32Type, &f)) out = f;
+      }
+    }
+  }
+  if (volumes) CFRelease(volumes);
+  return out;
+}
+
+static void volume_report(float v) {
+  if (gVolumeDev < 0) return;
+  uint8_t r[8];
+  uint32_t magic = kVolumeMagic;
+  memcpy(r, &magic, sizeof magic);
+  memcpy(r + 4, &v, sizeof v);
+  write(gVolumeDev, r, sizeof r);  // SIGPIPE is ignored below: a host that went is EPIPE
+}
+
+// Half a second's pace: the HUD and the players change it, no notification comes to a HAL
+// plug-in.
+static void* volume_reader(void* arg) {
+  (void)arg;
+  while (true) {
+    struct timespec ts = {0, 500 * 1000 * 1000};
+    nanosleep(&ts, NULL);
+    float v = system_volume();
+    if (v < 0) continue;
+    float d = v > gVolume ? v - gVolume : gVolume - v;
+    if (gVolume < 0 || d > 0.002f) {
+      gVolume = v;
+      volume_report(v);
+    }
+  }
+  return NULL;
 }
 
 // ---- properties ----
@@ -298,9 +357,17 @@ static OSStatus Initialize(AudioServerPlugInDriverRef driver, AudioServerPlugInH
   mach_timebase_info_data_t tb;
   mach_timebase_info(&tb);
   gHostTicksPerFrame = (1e9 / kSampleRate) * tb.denom / tb.numer;
+  signal(SIGPIPE, SIG_IGN);
   gSpeaker = open("/dev/idroid-audio", O_WRONLY | O_CLOEXEC);
   const UInt32 format[4] = {0x55414449 /* 'IDAU' */, (UInt32)kSampleRate, kChannels, 16};
   if (gSpeaker >= 0) write(gSpeaker, format, sizeof format);
+  gVolumeDev = open("/dev/idroid-volume", O_WRONLY | O_CLOEXEC);
+  if (gVolumeDev >= 0) {
+    gVolume = system_volume();
+    if (gVolume >= 0) volume_report(gVolume);  // what iOS has now, before the first change
+    pthread_t t;
+    if (pthread_create(&t, NULL, volume_reader, NULL) == 0) pthread_detach(t);
+  }
   os_log(gLog, "device '%{public}@', %.0f Hz, %d channels, 16-bit: %{public}s", kDeviceUID, kSampleRate, kChannels,
          gSpeaker >= 0 ? "ready" : "no /dev/idroid-audio, the sound goes nowhere");
   return kAudioHardwareNoError;
