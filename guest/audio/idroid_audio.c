@@ -14,9 +14,11 @@
 #include <CoreFoundation/CFPlugInCOM.h>
 #include <CoreFoundation/CFPreferences.h>
 #include <CoreFoundation/CoreFoundation.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <mach/mach_time.h>
 #include <os/log.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stddef.h>
 #include <signal.h>
@@ -93,6 +95,26 @@ static float system_volume(void) {
   return out;
 }
 
+// Setting it is MediaExperience's too: the preference file alone is mediaserverd's to write.
+static id gAVController;
+static bool gAVTried;
+
+static bool av_ready(void) {
+  if (gAVTried) return gAVController != NULL;
+  gAVTried = true;
+  if (!dlopen("/System/Library/PrivateFrameworks/MediaExperience.framework/MediaExperience", RTLD_LAZY)) return false;
+  Class cls = objc_getClass("AVSystemController");
+  if (!cls) return false;
+  gAVController = ((id(*)(id, SEL))objc_msgSend)((id)cls, sel_registerName("sharedAVSystemController"));
+  return gAVController != NULL;
+}
+
+static void system_volume_set(float v) {
+  if (!av_ready()) return;
+  ((void(*)(id, SEL, float, id))objc_msgSend)(gAVController, sel_registerName("setVolumeTo:forCategory:"), v,
+                                              (id)CFSTR("Audio/Video"));
+}
+
 static void volume_report(float v) {
   if (gVolumeDev < 0) return;
   uint8_t r[8];
@@ -107,14 +129,40 @@ static void volume_report(float v) {
 static void* volume_reader(void* arg) {
   (void)arg;
   while (true) {
-    struct timespec ts = {0, 500 * 1000 * 1000};
-    nanosleep(&ts, NULL);
+    if (gVolumeDev >= 0) {
+      struct pollfd p = {gVolumeDev, POLLIN, 0};
+      int ready = poll(&p, 1, 500);  // half a second's pace for the preference too
+      if (ready < 0) {
+        if (errno == EINTR) continue;
+        break;
+      }
+      if (ready > 0 && (p.revents & POLLIN)) {
+        uint8_t r[8];
+        ssize_t n = read(gVolumeDev, r, sizeof r);
+        if (n == (ssize_t)sizeof r) {
+          uint32_t magic;
+          float v;
+          memcpy(&magic, r, 4);
+          memcpy(&v, r + 4, 4);
+          if (magic == kVolumeMagic && v >= 0 && v <= 1) {
+            float d = v > gVolume ? v - gVolume : gVolume - v;
+            if (gVolume < 0 || d > 0.002f) {
+              gVolume = v;
+              system_volume_set(v);  // iOS's own volume, the HUD's included
+            }
+          }
+        }
+      }
+    } else {
+      struct timespec ts = {0, 500 * 1000 * 1000};
+      nanosleep(&ts, NULL);
+    }
     float v = system_volume();
     if (v < 0) continue;
     float d = v > gVolume ? v - gVolume : gVolume - v;
     if (gVolume < 0 || d > 0.002f) {
       gVolume = v;
-      volume_report(v);
+      volume_report(v);  // the phone follows
     }
   }
   return NULL;
@@ -362,7 +410,7 @@ static OSStatus Initialize(AudioServerPlugInDriverRef driver, AudioServerPlugInH
   gSpeaker = open("/dev/idroid-audio", O_WRONLY | O_CLOEXEC);
   const UInt32 format[4] = {0x55414449 /* 'IDAU' */, (UInt32)kSampleRate, kChannels, 16};
   if (gSpeaker >= 0) write(gSpeaker, format, sizeof format);
-  gVolumeDev = open("/dev/idroid-volume", O_WRONLY | O_CLOEXEC);
+  gVolumeDev = open("/dev/idroid-volume", O_RDWR | O_CLOEXEC);
   if (gVolumeDev >= 0) {
     int one = 1;
     setsockopt(gVolumeDev, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);  // a host that went: EPIPE

@@ -30,6 +30,8 @@ public final class MainActivity extends Activity {
     private android.media.AudioManager audio;
     private int maxVolume;
     private float guestVolume = -1;  // iOS's, the last said
+    private float sentVolume = -1;   // what the phone last told iOS
+    private volatile long guestAt;   // when iOS's last came
     private PanelView panel;
     private HomeReady homeReady;
     private final Runnable reapplyImmersive = () -> {
@@ -256,9 +258,25 @@ public final class MainActivity extends Activity {
         volume = new VolumeLink(new java.io.File(getFilesDir(), "volume.sock").getPath(), this::onGuestVolume);
         volume.start();
         audio.registerAudioDeviceCallback(deviceCallback, volumeHandler);
+        volumeHandler.postDelayed(volumePoll, 1000);
     }
 
     private final android.os.Handler volumeHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    /** The phone's own volume, to iOS: only a change, and not while iOS's is landing. */
+    private final Runnable volumePoll = new Runnable() {
+        @Override
+        public void run() {
+            float v = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) / (float) maxVolume;
+            boolean landing = android.os.SystemClock.uptimeMillis() - guestAt < 1500;
+            if (!landing && (sentVolume < 0 || Math.abs(v - sentVolume) > 0.5f / maxVolume)) {
+                sentVolume = v;
+                VolumeLink l = volume;
+                if (l != null) l.set(v);
+            }
+            volumeHandler.postDelayed(this, 1000);
+        }
+    };
+
     /** An output came or went: its step can be Android's own, so iOS's is applied again. */
     private final android.media.AudioDeviceCallback deviceCallback = new android.media.AudioDeviceCallback() {
         @Override public void onAudioDevicesAdded(android.media.AudioDeviceInfo[] added) { applyGuestVolume(); }
@@ -278,6 +296,8 @@ public final class MainActivity extends Activity {
      */
     private void onGuestVolume(float v) {
         guestVolume = v;
+        guestAt = android.os.SystemClock.uptimeMillis();
+        sentVolume = v;  // what the phone has now came from iOS
         applyGuestVolume();
     }
 
@@ -296,6 +316,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStop() {
         if (camera != null) { camera.close(); camera = null; }
+        volumeHandler.removeCallbacks(volumePoll);
         audio.unregisterAudioDeviceCallback(deviceCallback);
         if (volume != null) volume.stop();
         sound.stop();

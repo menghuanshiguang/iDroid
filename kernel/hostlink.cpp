@@ -573,10 +573,12 @@ void* volume_main(void* arg) {
   bool have_last = false;
   uint8_t pending[8];  // what the app's socket could not take yet
   bool have_pending = false;
+  uint8_t inrec[8];    // from the app, kept while it is partial
+  int have_in = 0;
   while (true) {
     polled_client = client;
     pollfd fds[3] = {{in, POLLIN, 0}, {ls, POLLIN, 0},
-                     {client, static_cast<short>(POLLHUP | POLLERR | (have_pending ? POLLOUT : 0)), 0}};
+                     {client, static_cast<short>(POLLIN | POLLHUP | POLLERR | (have_pending ? POLLOUT : 0)), 0}};
     if (poll(fds, 3, -1) < 0) {
       if (errno == EINTR) continue;
       break;
@@ -593,6 +595,7 @@ void* volume_main(void* arg) {
           if (client >= 0) close(client);
           client = fd;
           have_pending = false;  // what the last client could not take is not this one's
+          have_in = 0;
           fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
           // What iOS has now: a link that comes back must not wait for a change.
           if (have_last) send(client, last, sizeof last, MSG_DONTWAIT | MSG_NOSIGNAL);
@@ -625,6 +628,23 @@ void* volume_main(void* arg) {
             have_pending = false;  // this one is newer than what waited
           }
         }
+      }
+    }
+    if (client >= 0 && client == polled_client && (fds[2].revents & POLLIN)) {
+      ssize_t n = recv(client, inrec + have_in, sizeof inrec - have_in, MSG_DONTWAIT);
+      if (n > 0) {
+        have_in += static_cast<int>(n);
+        if (have_in == static_cast<int>(sizeof inrec)) {
+          uint32_t magic;
+          memcpy(&magic, inrec, 4);
+          // A volume the phone set goes to the guest, which applies it to iOS's own.
+          if (magic == kVolumeMagic) send(in, inrec, sizeof inrec, MSG_DONTWAIT | MSG_NOSIGNAL);
+          have_in = 0;
+        }
+      } else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+        close(client);
+        client = -1;
+        have_in = 0;
       }
     }
     if (client >= 0 && client == polled_client && have_pending && (fds[2].revents & POLLOUT)) {
