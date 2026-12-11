@@ -148,7 +148,7 @@ int main(int argc, char** argv) {
     std::string d(root);
     size_t slash = d.find_last_of('/');
     if (slash != std::string::npos) d.resize(slash);
-    g_volume_socket = strdup((d + "/volume.sock").c_str());
+    hostlink::g_volume_socket = strdup((d + "/volume.sock").c_str());
   }
   {
     // A boot starts with no POSIX shared memory objects.
