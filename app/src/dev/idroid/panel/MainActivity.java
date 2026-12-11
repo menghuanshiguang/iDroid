@@ -23,7 +23,7 @@ public final class MainActivity extends Activity {
     private VolumeLink volume;          // iOS's volume, and the phone's media volume for it
     private android.media.AudioManager audio;
     private int maxVolume;
-    private volatile float volumeFromGuest = -1;
+    private volatile int volumeFromGuestStep = -1;  // what this app set for the guest
     private volatile long volumeFromGuestAt;
     private PanelView panel;
     private HomeReady homeReady;
@@ -162,7 +162,7 @@ public final class MainActivity extends Activity {
         link.start();
         sound = new AudioLink();
         sound.start();
-        volume = new VolumeLink(this::onGuestVolume);
+        volume = new VolumeLink(new java.io.File(getFilesDir(), "volume.sock").getPath(), this::onGuestVolume);
         volume.start();
         polling = true;
         sendPhoneVolume();  // the phone's volume now, before the first second passes
@@ -179,15 +179,13 @@ public final class MainActivity extends Activity {
         if (step < 0) step = 0;
         if (step > maxVolume) step = maxVolume;
         if (audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) == step) return;
-        volumeFromGuest = v;
+        volumeFromGuestStep = step;
         volumeFromGuestAt = android.os.SystemClock.uptimeMillis();
-        volumeSent = v;
         audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, step, 0);
     }
 
     private final android.os.Handler volumeHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private boolean polling;
-    private float volumeSent = -1;
 
     /** The phone's media volume, taken to iOS when it changes. The stream is read a second:
      *  from Android 10 the volume is kept per output device, and no public callback or
@@ -201,17 +199,17 @@ public final class MainActivity extends Activity {
     };
 
     private void sendPhoneVolume() {
-        float v = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) / (float) maxVolume;
-        if (volumeFromGuest >= 0 && Math.abs(v - volumeFromGuest) <= 0.5f / maxVolume
+        int step = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC);
+        if (volumeFromGuestStep >= 0 && step == volumeFromGuestStep
                 && android.os.SystemClock.uptimeMillis() - volumeFromGuestAt < 1500) {
-            volumeFromGuest = -1;  // the change this app made for the guest, just now
-            volumeSent = v;
+            volumeFromGuestStep = -1;  // the change this app made for the guest, just now
             return;
         }
-        if (volumeSent >= 0 && Math.abs(v - volumeSent) <= 0.5f / maxVolume) return;
-        volumeSent = v;
+        volumeFromGuestStep = -1;
+        // Sent every second, not only on a change: a link the app reconnects must learn the
+        // phone's volume again, and eight bytes a second are nothing.
         VolumeLink l = volume;
-        if (l != null) l.set(v);
+        if (l != null) l.set(step / (float) maxVolume);
     }
 
     @Override

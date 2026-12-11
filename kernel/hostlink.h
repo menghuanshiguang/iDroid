@@ -99,6 +99,8 @@ int audio_open(bool cloexec);
 // writes one whenever iOS's volume changes; the app writes one to set it. The app reaches
 // them through the link on the panel's port + 2.
 inline constexpr char kVolumeDevice[] = "/dev/idroid-volume";
+// The link's socket, beside the root (--root's directory): the app connects there.
+extern const char* g_volume_socket;
 inline constexpr uint32_t kVolumeMagic = 0x4C564449;  // 'IDVL'
 int volume_open(bool cloexec);
 void volume_before_fork();

@@ -19,7 +19,6 @@ import java.util.concurrent.atomic.AtomicReference;
  * phone's media volume to the guest's, so the sound heard is the volume iOS shows.
  */
 final class VolumeLink {
-    private static final String NAME = "dev.idroid.volume";
     private static final int MAGIC = 0x4C564449;  // 'IDVL'
 
     interface Listener {
@@ -27,6 +26,7 @@ final class VolumeLink {
         void onVolume(float volume);
     }
 
+    private final String path;  // ikernel's socket, in this app's files directory
     private final Listener listener;
     private final LinkedBlockingQueue<Float> outgoing = new LinkedBlockingQueue<>();
     private final AtomicReference<Float> latest = new AtomicReference<>();
@@ -34,7 +34,8 @@ final class VolumeLink {
     private volatile LocalSocket socket;
     private Thread thread;
 
-    VolumeLink(Listener listener) {
+    VolumeLink(String socketPath, Listener listener) {
+        this.path = socketPath;
         this.listener = listener;
     }
 
@@ -63,7 +64,7 @@ final class VolumeLink {
         while (running) {
             LocalSocket s = new LocalSocket();
             try {
-                s.connect(new LocalSocketAddress(NAME, LocalSocketAddress.Namespace.ABSTRACT));
+                s.connect(new LocalSocketAddress(path, LocalSocketAddress.Namespace.FILESYSTEM));
                 socket = s;
                 Thread writer = new Thread(() -> write(s), "volume-link-out");
                 writer.start();

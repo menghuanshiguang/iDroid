@@ -476,6 +476,8 @@ int audio_open(bool cloexec) {
 
 // ---- the speaker's volume ----
 
+const char* g_volume_socket = nullptr;  // beside the root: the app connects there
+
 std::mutex g_volume_fds_lock;
 int g_volume_listener = -1;  // the link's listener, closed in forked children
 
@@ -494,9 +496,10 @@ void volume_after_fork(bool child) {
 void* volume_main(void* arg) {
   const int in = static_cast<int>(reinterpret_cast<intptr_t>(arg));  // the guest's side
   int ls = -1;
-  if (g_port > 0) {
-    // An abstract Unix socket, not a port: its peer's credentials are there to check, and no
-    // other app can reach it through the loopback address.
+  if (g_port > 0 && g_volume_socket) {
+    // A filesystem socket beside the root (the app's files directory), not a port: the
+    // directory is this app's alone (0700), so no other process can hold its name, and its
+    // peer's credentials are there to check.
     ls = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (ls >= 0) {
       std::lock_guard<std::mutex> hold(g_volume_fds_lock);
@@ -504,23 +507,22 @@ void* volume_main(void* arg) {
     }
     sockaddr_un sa{};
     sa.sun_family = AF_UNIX;
-    const char* name = "dev.idroid.volume";
-    sa.sun_path[0] = 0;  // abstract
-    memcpy(sa.sun_path + 1, name, strlen(name));
-    const socklen_t len = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + 1 + strlen(name));
-    if (ls < 0 || bind(ls, reinterpret_cast<sockaddr*>(&sa), len) != 0 || listen(ls, 1) != 0) {
-      logf("ikernel: volume link: cannot listen on @%s: errno %d", name, errno);
+    snprintf(sa.sun_path, sizeof sa.sun_path, "%s", g_volume_socket);
+    unlink(g_volume_socket);  // a socket an earlier boot left
+    if (ls < 0 || bind(ls, reinterpret_cast<sockaddr*>(&sa), sizeof sa) != 0 || listen(ls, 1) != 0) {
+      logf("ikernel: volume link: cannot listen on %s: errno %d", g_volume_socket, errno);
       std::lock_guard<std::mutex> hold(g_volume_fds_lock);
       if (g_volume_listener == ls) g_volume_listener = -1;
       if (ls >= 0) close(ls);
       ls = -1;
     } else {
-      logf("ikernel: volume link on @%s", name);
+      logf("ikernel: volume link on %s", g_volume_socket);
     }
   }
   int client = -1;
   int have = 0;  // the client's record, as it arrives
-  uint8_t record[8];
+  uint8_t record[8];   // from the guest
+  uint8_t inrec[8];    // from the client, kept while it is partial
   while (true) {
     pollfd fds[3] = {{in, POLLIN, 0}, {ls, POLLIN, 0}, {client, POLLIN, 0}};
     if (poll(fds, 3, -1) < 0) {
@@ -532,8 +534,8 @@ void* volume_main(void* arg) {
       if (fd >= 0) {
         ucred peer{};
         socklen_t len = sizeof peer;
-        // The app's user and no other: any process on the phone could reach the loopback port
-        // and set the speaker's volume.
+        // The app's user and no other: the socket is in the app's own directory, and this
+        // checks the peer too.
         if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) != 0 || peer.uid != getuid()) {
           close(fd);
         } else {
@@ -562,14 +564,14 @@ void* volume_main(void* arg) {
       }
     }
     if (client >= 0 && (fds[2].revents & (POLLIN | POLLHUP | POLLERR))) {
-      ssize_t n = recv(client, record + have, sizeof record - have, MSG_DONTWAIT);
+      ssize_t n = recv(client, inrec + have, sizeof inrec - have, MSG_DONTWAIT);
       if (n > 0) {
         have += static_cast<int>(n);
-        if (have == static_cast<int>(sizeof record)) {
+        if (have == static_cast<int>(sizeof inrec)) {
           uint32_t magic;
-          memcpy(&magic, record, 4);
+          memcpy(&magic, inrec, 4);
           // Never wait on the guest's device either: a record it cannot take now is dropped.
-          if (magic == kVolumeMagic) send(in, record, sizeof record, MSG_DONTWAIT);
+          if (magic == kVolumeMagic) send(in, inrec, sizeof inrec, MSG_DONTWAIT);
           have = 0;
         }
       } else if (n == 0) {

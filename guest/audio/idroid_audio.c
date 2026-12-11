@@ -17,6 +17,7 @@
 #include <fcntl.h>
 #include <mach/mach_time.h>
 #include <poll.h>
+#include <signal.h>
 #include <os/log.h>
 #include <pthread.h>
 #include <stddef.h>
@@ -96,14 +97,19 @@ static void volume_report(void) {
   uint32_t magic = kVolumeMagic;
   memcpy(r, &magic, sizeof magic);
   memcpy(r + 4, &v, sizeof v);
-  write(gVolumeDev, r, sizeof r);
+  send(gVolumeDev, r, sizeof r, MSG_NOSIGNAL);  // a host that went must not kill this process
 }
 
 // The host's records: a volume the app set (Android's, on its way in).
 static void* volume_reader(void* arg) {
   uint8_t r[8];
   struct pollfd p = {gVolumeDev, POLLIN, 0};
-  while (poll(&p, 1, -1) > 0) {
+  while (true) {
+    int ready = poll(&p, 1, -1);
+    if (ready < 0) {
+      if (errno == EINTR) continue;  // a signal (a thread dump's) is not the link's end
+      break;
+    }
     ssize_t n = read(gVolumeDev, r, sizeof r);
     if (n == 0) break;
     if (n < 0) {
@@ -395,6 +401,7 @@ static ULONG Release(void* driver) {
 
 static OSStatus Initialize(AudioServerPlugInDriverRef driver, AudioServerPlugInHostRef host) {
   gHost = host;
+  signal(SIGPIPE, SIG_IGN);
   mach_timebase_info_data_t tb;
   mach_timebase_info(&tb);
   gHostTicksPerFrame = (1e9 / kSampleRate) * tb.denom / tb.numer;
