@@ -20,6 +20,7 @@
 #include <pthread.h>
 #include <stddef.h>
 #include <signal.h>
+#include <sys/socket.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -362,6 +363,10 @@ static OSStatus Initialize(AudioServerPlugInDriverRef driver, AudioServerPlugInH
   const UInt32 format[4] = {0x55414449 /* 'IDAU' */, (UInt32)kSampleRate, kChannels, 16};
   if (gSpeaker >= 0) write(gSpeaker, format, sizeof format);
   gVolumeDev = open("/dev/idroid-volume", O_WRONLY | O_CLOEXEC);
+  if (gVolumeDev >= 0) {
+    int one = 1;
+    setsockopt(gVolumeDev, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);  // a host that went: EPIPE
+  }
   if (gVolumeDev >= 0) {
     gVolume = system_volume();
     if (gVolume >= 0) volume_report(gVolume);  // what iOS has now, before the first change

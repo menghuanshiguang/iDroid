@@ -543,13 +543,14 @@ void* volume_main(void* arg) {
           }
         }
       }
+      if (taken) taken = listen(ls, 1) == 0;  // under the lock: another process waits for it
       if (lf >= 0) {
         flock(lf, LOCK_UN);
         close(lf);
       }
       return taken;
     };
-    if (ls < 0 || !bind_here() || listen(ls, 1) != 0) {
+    if (ls < 0 || !bind_here()) {
       logf("ikernel: volume link: cannot listen on %s: errno %d", g_volume_socket, errno);
       std::lock_guard<std::mutex> hold(g_volume_fds_lock);
       if (g_volume_listener == ls) g_volume_listener = -1;
@@ -619,6 +620,8 @@ void* volume_main(void* arg) {
               close(client);
               client = -1;
             }
+          } else {
+            have_pending = false;  // this one is newer than what waited
           }
         }
       }

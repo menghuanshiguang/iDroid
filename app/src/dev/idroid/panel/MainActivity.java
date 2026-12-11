@@ -29,6 +29,7 @@ public final class MainActivity extends Activity {
     private VolumeLink volume;          // iOS's volume, for the phone's media volume
     private android.media.AudioManager audio;
     private int maxVolume;
+    private float guestVolume = -1;  // iOS's, the last said
     private PanelView panel;
     private HomeReady homeReady;
     private final Runnable reapplyImmersive = () -> {
@@ -254,7 +255,17 @@ public final class MainActivity extends Activity {
         catch (java.io.IOException e) { android.util.Log.w("iDroidCamera", "Cannot serve camera", e); }
         volume = new VolumeLink(new java.io.File(getFilesDir(), "volume.sock").getPath(), this::onGuestVolume);
         volume.start();
+        volumeHandler.postDelayed(volumePoll, 2000);
     }
+
+    private final android.os.Handler volumeHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable volumePoll = new Runnable() {
+        @Override
+        public void run() {
+            applyGuestVolume();  // a route change can move the step without a report
+            volumeHandler.postDelayed(this, 2000);
+        }
+    };
 
     @Override
     public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
@@ -268,6 +279,15 @@ public final class MainActivity extends Activity {
      * iOS HUD shows (the keys are iOS's, and its HUD is the one that appears).
      */
     private void onGuestVolume(float v) {
+        guestVolume = v;
+        applyGuestVolume();
+    }
+
+    /** iOS's volume on the media stream; applied again as the output changes (a route, a
+     *  device of its own volume), which Android does without telling this app. */
+    private void applyGuestVolume() {
+        float v = guestVolume;
+        if (v < 0) return;
         int step = Math.round(v * maxVolume);
         if (step < 0) step = 0;
         if (step > maxVolume) step = maxVolume;
@@ -278,6 +298,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStop() {
         if (camera != null) { camera.close(); camera = null; }
+        volumeHandler.removeCallbacks(volumePoll);
         if (volume != null) volume.stop();
         sound.stop();
         link.stop();
