@@ -59,6 +59,8 @@ static const AudioStreamBasicDescription kFormat = {
     .mBitsPerChannel = 16,
 };
 
+static const char* fourcc(UInt32 v, char out[5]);
+
 // One line per distinct query: what the HAL (audiomxd) looks for decides how volume must be
 // exposed (a control object, or the device's own scalar).
 static void probe(const char* what, AudioObjectID object, const AudioObjectPropertyAddress* a, unsigned size) {
