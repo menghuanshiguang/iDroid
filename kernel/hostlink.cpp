@@ -591,11 +591,19 @@ void* volume_main(void* arg) {
     if (g_volume_listener == ls) g_volume_listener = -1;
     if (ls >= 0) close(ls);
   }
-  close(in);
+  // The device's end stays open: it is the driver's, and a close here would be a write of
+  // its that fails. The process ends it with everything else.
   return nullptr;
 }
 
 int volume_open(bool cloexec) {
+  {
+    std::lock_guard<std::mutex> hold(g_volume_fds_lock);
+    if (g_volume_listener >= 0) {  // a second open would take the socket from the first
+      errno = EBUSY;
+      return -1;
+    }
+  }
   int pair[2];
   if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) != 0) return -1;
   fcntl(pair[1], F_SETFL, fcntl(pair[1], F_GETFL) | O_NONBLOCK);

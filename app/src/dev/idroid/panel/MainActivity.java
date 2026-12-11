@@ -200,9 +200,10 @@ public final class MainActivity extends Activity {
 
     private void sendPhoneVolume() {
         int step = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC);
-        if (volumeFromGuestStep >= 0 && step == volumeFromGuestStep
-                && android.os.SystemClock.uptimeMillis() - volumeFromGuestAt < 1500) {
-            volumeFromGuestStep = -1;  // the change this app made for the guest, just now
+        // Just after a change from the guest, the stream may still read the old value: send
+        // nothing then, or the old one would go back and undo the guest's change.
+        if (volumeFromGuestStep >= 0 && android.os.SystemClock.uptimeMillis() - volumeFromGuestAt < 1500) {
+            volumeFromGuestStep = -1;
             return;
         }
         volumeFromGuestStep = -1;
