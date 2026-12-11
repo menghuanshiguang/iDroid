@@ -97,7 +97,7 @@ static void volume_report(void) {
   uint32_t magic = kVolumeMagic;
   memcpy(r, &magic, sizeof magic);
   memcpy(r + 4, &v, sizeof v);
-  send(gVolumeDev, r, sizeof r, MSG_NOSIGNAL);  // a host that went must not kill this process
+  write(gVolumeDev, r, sizeof r);  // SIGPIPE is ignored here: a host that went gets EPIPE
 }
 
 // The host's records: a volume the app set (Android's, on its way in).
