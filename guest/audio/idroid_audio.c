@@ -124,12 +124,12 @@ static void system_volume_set(float v) {
   volume_probe("set", v);
   if (!av_ready()) { volume_probe("no-av", v); return; }
   volume_probe("have-av", v);
-  BOOL ok = ((BOOL(*)(ObjcId, ObjcSel, float, ObjcId))objc_msgSend)(
-      gAVController, sel_registerName("setVolumeTo:forCategory:"), v, (ObjcId)CFSTR("Audio/Video"));
+  BOOL ok = ((BOOL(*)(id, SEL, float, id))objc_msgSend)(
+      gAVController, sel_registerName("setVolumeTo:forCategory:"), v, (id)CFSTR("Audio/Video"));
   volume_probe(ok ? "ret-yes" : "ret-no", v);
-  float now = ((float(*)(ObjcId, ObjcSel, ObjcId))objc_msgSend)(gAVController,
+  float now = ((float(*)(id, SEL, id))objc_msgSend)(gAVController,
                                                                sel_registerName("volumeForCategory:"),
-                                                               (ObjcId)CFSTR("Audio/Video"));
+                                                               (id)CFSTR("Audio/Video"));
   volume_probe("read", now);
   return;
   ((void(*)(id, SEL, float, id))objc_msgSend)(gAVController, sel_registerName("setVolumeTo:forCategory:"), v,
