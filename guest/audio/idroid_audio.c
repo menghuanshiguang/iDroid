@@ -25,6 +25,7 @@
 #include <pthread.h>
 #include <stddef.h>
 #include <signal.h>
+#include <stdio.h>
 #include <sys/socket.h>
 #include <string.h>
 #include <unistd.h>
@@ -112,8 +113,25 @@ static bool av_ready(void) {
   return gAVController != NULL;
 }
 
+static void volume_probe(const char* what, double v) {
+  FILE* f = fopen("/tmp/idroid-volume-write.log", "a");
+  if (!f) return;
+  fprintf(f, "%s %.4f av=%p\n", what, v, (void*)gAVController);
+  fclose(f);
+}
+
 static void system_volume_set(float v) {
-  if (!av_ready()) return;
+  volume_probe("set", v);
+  if (!av_ready()) { volume_probe("no-av", v); return; }
+  volume_probe("have-av", v);
+  BOOL ok = ((BOOL(*)(ObjcId, ObjcSel, float, ObjcId))objc_msgSend)(
+      gAVController, sel_registerName("setVolumeTo:forCategory:"), v, (ObjcId)CFSTR("Audio/Video"));
+  volume_probe(ok ? "ret-yes" : "ret-no", v);
+  float now = ((float(*)(ObjcId, ObjcSel, ObjcId))objc_msgSend)(gAVController,
+                                                               sel_registerName("volumeForCategory:"),
+                                                               (ObjcId)CFSTR("Audio/Video"));
+  volume_probe("read", now);
+  return;
   ((void(*)(id, SEL, float, id))objc_msgSend)(gAVController, sel_registerName("setVolumeTo:forCategory:"), v,
                                               (id)CFSTR("Audio/Video"));
 }
