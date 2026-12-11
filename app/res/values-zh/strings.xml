@@ -167,4 +167,6 @@
     <string name="update_available">有新版本 %1$s</string>
     <string name="update_failed">检查失败：%1$s</string>
 
+    <string name="volume_service">与 iOS 同步音量</string>
+
 </resources>
