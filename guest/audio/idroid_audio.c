@@ -83,8 +83,8 @@ static float system_volume(void) {
     if (device && CFGetTypeID(device) == CFDictionaryGetTypeID()) {
       CFTypeRef value = CFDictionaryGetValue(device, kVolumeValueKey);
       if (value && CFGetTypeID(value) == CFNumberGetTypeID()) {
-        float f = -1;
-        if (CFNumberGetValue(value, kCFNumberFloat32Type, &f)) out = f;
+        double d = -1;
+        if (CFNumberGetValue(value, kCFNumberFloat64Type, &d)) out = (float)d;  // the plist's precision
       }
     }
   }
