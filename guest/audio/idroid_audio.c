@@ -18,6 +18,7 @@
 #include <mach/mach_time.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdio.h>
 #include <os/log.h>
 #include <pthread.h>
 #include <stddef.h>
@@ -34,6 +35,7 @@ enum { kObjPlugIn = kAudioObjectPlugInObject, kObjDevice = 2, kObjStream = 3 };
 #define kPeriodFrames 4800
 
 static os_log_t gLog;
+static FILE* gProbe;  // /tmp/idroid-audio-probe.log: what the audio server asks of us
 static AudioServerPlugInHostRef gHost;
 static pthread_mutex_t gLock = PTHREAD_MUTEX_INITIALIZER;
 static UInt32 gRefCount;
@@ -56,6 +58,29 @@ static const AudioStreamBasicDescription kFormat = {
     .mChannelsPerFrame = kChannels,
     .mBitsPerChannel = 16,
 };
+
+// One line per distinct query: what the HAL (audiomxd) looks for decides how volume must be
+// exposed (a control object, or the device's own scalar).
+static void probe(const char* what, AudioObjectID object, const AudioObjectPropertyAddress* a, unsigned size) {
+  if (!gProbe) return;
+  static struct { AudioObjectID object; UInt32 selector, scope, element; } seen[256];
+  static int n;
+  for (int i = 0; i < n; ++i)
+    if (seen[i].object == object && seen[i].selector == a->mSelector && seen[i].scope == a->mScope &&
+        seen[i].element == a->mElement)
+      return;
+  if (n < 256) {
+    seen[n].object = object;
+    seen[n].selector = a->mSelector;
+    seen[n].scope = a->mScope;
+    seen[n].element = a->mElement;
+    ++n;
+  }
+  char sel[5], scope[5];
+  fprintf(gProbe, "%s obj=%u '%s' scope='%s' elem=%u size=%u\n", what, object, fourcc(a->mSelector, sel),
+          fourcc(a->mScope, scope), a->mElement, size);
+  fflush(gProbe);
+}
 
 static const char* fourcc(UInt32 v, char out[5]) {
   for (int i = 0; i < 4; ++i) {
@@ -173,6 +198,7 @@ static OSStatus put_array(const void* items, UInt32 count, UInt32 item_size, UIn
 // for what the object does not have.
 static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress* a, UInt32 qualifierSize,
                          const void* qualifier, UInt32 inSize, UInt32* outSize, void* out) {
+  probe("get", object, a, inSize);
   const bool output_side = a->mScope == kAudioObjectPropertyScopeGlobal || a->mScope == kAudioObjectPropertyScopeOutput;
   static const AudioObjectID kDevice[1] = {kObjDevice}, kStream[1] = {kObjStream};
   switch (object) {
@@ -352,6 +378,7 @@ static OSStatus GetPropertyData(AudioServerPlugInDriverRef driver, AudioObjectID
 static OSStatus SetPropertyData(AudioServerPlugInDriverRef driver, AudioObjectID object, pid_t client,
                                 const AudioObjectPropertyAddress* address, UInt32 qualifierSize, const void* qualifier,
                                 UInt32 inDataSize, const void* inData) {
+  probe("set", object, address, inDataSize);
   char sel[5];
   os_log_debug(gLog, "set '%{public}s' of object %u (%u bytes)", fourcc(address->mSelector, sel), object, inDataSize);
   if (!settable(object, address->mSelector)) return kAudioHardwareUnsupportedOperationError;
@@ -411,6 +438,11 @@ static ULONG Release(void* driver) {
 
 static OSStatus Initialize(AudioServerPlugInDriverRef driver, AudioServerPlugInHostRef host) {
   gHost = host;
+  gProbe = fopen("/tmp/idroid-audio-probe.log", "a");
+  if (gProbe) {
+    fprintf(gProbe, "--- driver loaded, pid %d ---\n", (int)getpid());
+    fflush(gProbe);
+  }
   signal(SIGPIPE, SIG_IGN);
   mach_timebase_info_data_t tb;
   mach_timebase_info(&tb);
