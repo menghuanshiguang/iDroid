@@ -102,6 +102,31 @@ static float system_volume(void) {
   return out;
 }
 
+// The other way: a volume the app sets goes to the preferences the media server reads.
+static void system_volume_set(float v) {
+  CFPropertyListRef cur = CFPreferencesCopyAppValue(CFSTR("volumes"), kVolumeDomain);
+  CFMutableDictionaryRef volumes =
+      cur && CFGetTypeID(cur) == CFDictionaryGetTypeID()
+          ? CFDictionaryCreateMutableCopy(NULL, 0, (CFDictionaryRef)cur)
+          : CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+  CFTypeRef dev = CFDictionaryGetValue(volumes, kVolumeDeviceKey);
+  CFMutableDictionaryRef device =
+      dev && CFGetTypeID(dev) == CFDictionaryGetTypeID()
+          ? CFDictionaryCreateMutableCopy(NULL, 0, (CFDictionaryRef)dev)
+          : CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+  CFNumberRef n = CFNumberCreate(NULL, kCFNumberFloat32Type, &v);
+  if (n) {
+    CFDictionarySetValue(device, kVolumeValueKey, n);
+    CFDictionarySetValue(volumes, kVolumeDeviceKey, device);
+    CFPreferencesSetAppValue(CFSTR("volumes"), volumes, kVolumeDomain);
+    CFPreferencesAppSynchronize(kVolumeDomain);
+    CFRelease(n);
+  }
+  CFRelease(device);
+  CFRelease(volumes);
+  if (cur) CFRelease(cur);
+}
+
 static void volume_changed(void) {
   if (!gHost) return;
   // The device and the stream, and per channel as well: a listener is told the addresses it
