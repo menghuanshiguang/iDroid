@@ -1572,7 +1572,15 @@ void touches_note(uint64_t arrived, uint64_t stamped) {
 // reader is only told when the queue goes from empty to not, so an event queued before then
 // would leave every later one unread.
 void hid_enqueue(HidService& d, const void* data, uint32_t size) {
-  if (!d.queue || !d.notify_port) return;
+  if (!d.queue || !d.notify_port) {
+    // Its client has not mapped the queue (or given the port it is sent to) yet: a motion
+    // sensor's samples are all dropped until it does. Say so once in a while.
+    static uint32_t dropped;
+    if ((dropped++ & 0xFF) == 0)
+      ILOG(kFrames, "hid: node %d: queue %p port %u, sample dropped", d.node,
+           static_cast<void*>(d.queue), d.notify_port);
+    return;
+  }
   uint32_t head = __atomic_load_n(&d.queue[1], __ATOMIC_ACQUIRE);
   uint32_t tail = __atomic_load_n(&d.queue[2], __ATOMIC_ACQUIRE);
   uint8_t* entries = reinterpret_cast<uint8_t*>(d.queue + 3);
@@ -2088,7 +2096,21 @@ void input_from_host(const hostlink::Input& in) {
     for (const auto& m : kMotionSensors) {
       if (m.sensor != static_cast<int>(in.a)) continue;
       HidService* d = hid_service_for(m.page, m.usage);
-      if (!d) return;
+      if (!d) {
+        // iOS has asked for this sensor's samples (that is what turned the host's sensor
+        // on) but the client that did has not mapped the service's queue yet: the service
+        // is not made until it does. Make it here, so the samples that come before the
+        // mapping are not lost, and say once that this service had no client.
+        const int n = hid_node_of(m.page, m.usage);
+        static bool said[hostlink::kSensors + 1];
+        if (n >= 0 && !said[m.sensor]) {
+          said[m.sensor] = true;
+          ILOG(kFrames, "sensor %d: no client yet for service %#x/%#x, node %d",
+               static_cast<int>(in.a), m.page, m.usage, n);
+        }
+        if (n < 0) return;
+        d = hid_service(n);
+      }
       if (m.sensor == hostlink::kOrientation) {
         orientation_from_host(*d, static_cast<uint32_t>(in.x), in.time_ns);
         return;
