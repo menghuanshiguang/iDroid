@@ -29,6 +29,8 @@
 #include "log.h"
 
 namespace idroid::hostlink {
+
+static pid_t g_audio_owner = 0;  // the process that opened the speaker (audiomxd)
 int g_port = kDefaultPort;
 int g_refresh_hz = 60;
 namespace {
