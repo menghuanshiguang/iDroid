@@ -171,4 +171,6 @@
     <string name="update_available">Version %1$s is available</string>
     <string name="update_failed">Could not check: %1$s</string>
 
+    <string name="volume_service">Volume sync with iOS</string>
+
 </resources>
