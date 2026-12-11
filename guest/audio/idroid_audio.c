@@ -25,6 +25,7 @@
 #include <pthread.h>
 #include <stddef.h>
 #include <signal.h>
+#include <stdio.h>
 #include <sys/socket.h>
 #include <string.h>
 #include <unistd.h>
@@ -112,8 +113,16 @@ static bool av_ready(void) {
   return gAVController != NULL;
 }
 
+static void volume_probe(const char* what, float v) {
+  FILE* f = fopen("/tmp/idroid-volume-write.log", "a");
+  if (!f) return;
+  fprintf(f, "%s %.4f av=%p\n", what, v, (void*)gAVController);
+  fclose(f);
+}
+
 static void system_volume_set(float v) {
-  if (!av_ready()) return;
+  volume_probe("set", v);
+  if (!av_ready()) { volume_probe("no-av", v); return; }
   ((void(*)(id, SEL, float, id))objc_msgSend)(gAVController, sel_registerName("setVolumeTo:forCategory:"), v,
                                               (id)CFSTR("Audio/Video"));
 }
@@ -151,6 +160,7 @@ static void* volume_reader(void* arg) {
             float d = v > gVolume ? v - gVolume : gVolume - v;
             if (gVolume < 0 || d > 0.002f) {
               gVolume = v;
+              volume_probe("recv", v);
               system_volume_set(v);  // iOS's own volume, the HUD's included
             }
           }
