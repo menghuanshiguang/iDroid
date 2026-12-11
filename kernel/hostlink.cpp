@@ -456,11 +456,7 @@ void* audio_main(void* arg) {
 int audio_open(bool cloexec) {
   // Records, so that a write is taken whole or not at all.
   int pair[2];
-  if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) != 0) {
-    std::lock_guard<std::mutex> hold(g_volume_fds_lock);
-    g_volume_opening = false;
-    return -1;
-  }
+  if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) != 0) return -1;
   fcntl(pair[1], F_SETFL, fcntl(pair[1], F_GETFL) | O_NONBLOCK);
   if (!cloexec) fcntl(pair[1], F_SETFD, 0);
   pthread_t t;
@@ -631,7 +627,11 @@ int volume_open(bool cloexec) {
     g_volume_opening = true;
   }
   int pair[2];
-  if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) != 0) return -1;
+  if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) != 0) {
+    std::lock_guard<std::mutex> hold(g_volume_fds_lock);
+    g_volume_opening = false;
+    return -1;
+  }
   fcntl(pair[1], F_SETFL, fcntl(pair[1], F_GETFL) | O_NONBLOCK);
   if (!cloexec) fcntl(pair[1], F_SETFD, 0);
   pthread_t t;
@@ -643,6 +643,10 @@ int volume_open(bool cloexec) {
   if (e != 0) {
     close(pair[0]);
     close(pair[1]);
+    {
+      std::lock_guard<std::mutex> hold(g_volume_fds_lock);
+      g_volume_opening = false;
+    }
     errno = e;
     return -1;
   }
