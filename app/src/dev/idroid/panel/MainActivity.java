@@ -179,9 +179,11 @@ public final class MainActivity extends Activity {
         if (step < 0) step = 0;
         if (step > maxVolume) step = maxVolume;
         if (audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) == step) return;
-        volumeFromGuestStep = step;
-        volumeFromGuestAt = android.os.SystemClock.uptimeMillis();
         audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, step, 0);
+        // The guard covers the moment the change lands; once the stream shows it, a change
+        // from Android is the user's and goes back at the next poll.
+        volumeFromGuestStep = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) == step ? step : -1;
+        volumeFromGuestAt = android.os.SystemClock.uptimeMillis();
     }
 
     private final android.os.Handler volumeHandler = new android.os.Handler(android.os.Looper.getMainLooper());

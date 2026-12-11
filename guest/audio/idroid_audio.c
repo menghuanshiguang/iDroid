@@ -80,9 +80,16 @@ static const char* fourcc(UInt32 v, char out[5]) {
 
 static void volume_changed(void) {
   if (!gHost) return;
-  AudioObjectPropertyAddress a = {kAudioObjectPropertyVolumeScalar, kAudioObjectPropertyScopeOutput,
-                                  kAudioObjectPropertyElementMain};
-  gHost->PropertiesChanged(gHost, kObjDevice, 1, &a);
+  // The device and the stream, and per channel as well: a listener is told the addresses it
+  // asked about, not the property as a whole.
+  AudioObjectPropertyAddress a[6] = {
+      {kAudioObjectPropertyVolumeScalar, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain},
+      {kAudioObjectPropertyVolumeScalar, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain},
+      {kAudioObjectPropertyVolumeScalar, kAudioObjectPropertyScopeOutput, 1},
+      {kAudioObjectPropertyVolumeScalar, kAudioObjectPropertyScopeOutput, 2},
+  };
+  gHost->PropertiesChanged(gHost, kObjDevice, 4, a);
+  gHost->PropertiesChanged(gHost, kObjStream, 4, a);
 }
 
 // A record to the host: Android's media volume follows (it is the only gain: this driver

@@ -509,8 +509,19 @@ void* volume_main(void* arg) {
     sockaddr_un sa{};
     sa.sun_family = AF_UNIX;
     snprintf(sa.sun_path, sizeof sa.sun_path, "%s", g_volume_socket);
-    unlink(g_volume_socket);  // a socket an earlier boot left
-    if (ls < 0 || bind(ls, reinterpret_cast<sockaddr*>(&sa), sizeof sa) != 0 || listen(ls, 1) != 0) {
+    // A socket an earlier boot left is replaced only if nothing answers at it: a listener
+    // that serves the app keeps its socket.
+    auto bind_here = [&]() {
+      if (bind(ls, reinterpret_cast<sockaddr*>(&sa), sizeof sa) == 0) return true;
+      if (errno != EADDRINUSE) return false;
+      int probe = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+      bool alive = probe >= 0 && connect(probe, reinterpret_cast<sockaddr*>(&sa), sizeof sa) == 0;
+      if (probe >= 0) close(probe);
+      if (alive) return false;
+      unlink(g_volume_socket);
+      return bind(ls, reinterpret_cast<sockaddr*>(&sa), sizeof sa) == 0;
+    };
+    if (ls < 0 || !bind_here() || listen(ls, 1) != 0) {
       logf("ikernel: volume link: cannot listen on %s: errno %d", g_volume_socket, errno);
       std::lock_guard<std::mutex> hold(g_volume_fds_lock);
       if (g_volume_listener == ls) g_volume_listener = -1;
@@ -527,7 +538,7 @@ void* volume_main(void* arg) {
     g_volume_opening = false;  // no socket at all: the name is free again
   }
   int client = -1;
-  uint8_t last[8];        // the guest's latest, for a client that comes
+  uint8_t last[8];        // the latest record of either side, for a client that comes
   bool have_last = false;
   bool guest_gone = false;  // the driver closed its end: ours may be closed then
   int have = 0;  // the client's record, as it arrives
@@ -591,7 +602,11 @@ void* volume_main(void* arg) {
           uint32_t magic;
           memcpy(&magic, inrec, 4);
           // Never wait on the guest's device either: a record it cannot take now is dropped.
-          if (magic == kVolumeMagic) send(in, inrec, sizeof inrec, MSG_DONTWAIT | MSG_NOSIGNAL);
+          if (magic == kVolumeMagic) {
+            send(in, inrec, sizeof inrec, MSG_DONTWAIT | MSG_NOSIGNAL);
+            memcpy(last, inrec, sizeof last);  // the app's change is the newest now
+            have_last = true;
+          }
           have = 0;
         }
       } else if (n == 0) {
