@@ -549,8 +549,12 @@ void* volume_main(void* arg) {
     g_volume_opening = false;  // no socket at all: the name is free again
   }
   int client = -1;
+  int polled_client = -1;
   uint8_t record[8];
+  uint8_t last[8];  // the guest's latest, for a client that comes
+  bool have_last = false;
   while (true) {
+    polled_client = client;
     pollfd fds[3] = {{in, POLLIN, 0}, {ls, POLLIN, 0}, {client, POLLHUP | POLLERR, 0}};
     if (poll(fds, 3, -1) < 0) {
       if (errno == EINTR) continue;
@@ -568,6 +572,8 @@ void* volume_main(void* arg) {
           if (client >= 0) close(client);
           client = fd;
           fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+          // What iOS has now: a link that comes back must not wait for a change.
+          if (have_last) send(client, last, sizeof last, MSG_DONTWAIT | MSG_NOSIGNAL);
         }
       }
     }
@@ -575,9 +581,13 @@ void* volume_main(void* arg) {
       ssize_t n = read(in, record, sizeof record);
       if (n == 0) break;  // the driver closed the device: nothing left to relay
       if (n < 0 && errno != EAGAIN && errno != EINTR) continue;
-      if (n == static_cast<ssize_t>(sizeof record) && client >= 0) {
+      if (n == static_cast<ssize_t>(sizeof record)) {
         uint32_t magic;
         memcpy(&magic, record, 4);
+        if (magic == kVolumeMagic) {
+          memcpy(last, record, sizeof last);
+          have_last = true;
+        }
         // Never wait on the app: a record it cannot take now is the app's to miss, not the
         // driver's to stall on.
         if (magic == kVolumeMagic && send(client, record, sizeof record, MSG_DONTWAIT | MSG_NOSIGNAL) < 0 &&
@@ -587,8 +597,8 @@ void* volume_main(void* arg) {
         }
       }
     }
-    if (client >= 0 && (fds[2].revents & (POLLHUP | POLLERR))) {
-      close(client);
+    if (client >= 0 && client == polled_client && (fds[2].revents & (POLLHUP | POLLERR))) {
+      close(client);  // the client the poll looked at, not one taken since
       client = -1;
     }
   }

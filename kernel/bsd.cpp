@@ -198,8 +198,7 @@ Sys do_open(int64_t dirfd, uint64_t p, int dflags, int mode) {
   if (!strcmp(host_path, hostlink::kVolumeDevice)) {
     // The audio server alone serves the speaker's volume: another guest program could open
     // the device and claim the link to the app.
-    const char* base = strrchr(g_exe_path, '/');
-    if (!base || strcmp(base, "/audiomxd")) return Sys::fail(d::EPERM_);
+    if (strcmp(g_exe_path, "/usr/libexec/audiomxd")) return Sys::fail(d::EPERM_);
     return host(hostlink::volume_open(lflags & O_CLOEXEC));
   }
   int fd = open(host_path, lflags, narrow ? (want | 0600) : want);
