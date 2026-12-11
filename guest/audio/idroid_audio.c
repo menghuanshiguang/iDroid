@@ -361,7 +361,10 @@ static OSStatus SetPropertyData(AudioServerPlugInDriverRef driver, AudioObjectID
         changed = true;
       }
       pthread_mutex_unlock(&gVolumeLock);
-      if (changed) volume_report();  // the app's Android media volume follows
+      if (changed) {
+        volume_report();   // the app's Android media volume follows
+        volume_changed();  // and the guest's own listeners hear it
+      }
       return kAudioHardwareNoError;
     }
     case kAudioDevicePropertyNominalSampleRate:

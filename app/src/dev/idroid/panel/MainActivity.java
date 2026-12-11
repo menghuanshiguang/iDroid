@@ -162,10 +162,7 @@ public final class MainActivity extends Activity {
         link.start();
         sound = new AudioLink();
         sound.start();
-        volume = new VolumeLink(new java.io.File(getFilesDir(), "volume.sock").getPath(), new VolumeLink.Listener() {
-            @Override public void onVolume(float v) { onGuestVolume(v); }
-            @Override public void onConnected() { volumeHandler.post(() -> sendPhoneVolume(true)); }
-        });
+        volume = new VolumeLink(new java.io.File(getFilesDir(), "volume.sock").getPath(), this::onGuestVolume);
         volume.start();
         polling = true;
         sendPhoneVolume(true);  // the phone's volume now, before the first second passes
@@ -207,7 +204,9 @@ public final class MainActivity extends Activity {
         // Just after a change from the guest, the stream may still read the old value: send
         // nothing then, or the old one would go back and undo the guest's change.
         if (volumeFromGuestStep >= 0 && android.os.SystemClock.uptimeMillis() - volumeFromGuestAt < 1500) {
-            volumeFromGuestStep = -1;
+            // A change from the guest is landing: nothing goes out meanwhile, and a change of
+            // the phone's that happened in it goes out once it passes (volumeSent still holds
+            // the guest's step, so it reads as a change).
             return;
         }
         volumeFromGuestStep = -1;

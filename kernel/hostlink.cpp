@@ -456,7 +456,11 @@ void* audio_main(void* arg) {
 int audio_open(bool cloexec) {
   // Records, so that a write is taken whole or not at all.
   int pair[2];
-  if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) != 0) return -1;
+  if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) != 0) {
+    std::lock_guard<std::mutex> hold(g_volume_fds_lock);
+    g_volume_opening = false;
+    return -1;
+  }
   fcntl(pair[1], F_SETFL, fcntl(pair[1], F_GETFL) | O_NONBLOCK);
   if (!cloexec) fcntl(pair[1], F_SETFD, 0);
   pthread_t t;
@@ -527,6 +531,8 @@ void* volume_main(void* arg) {
     g_volume_opening = false;  // no socket at all: the name is free again
   }
   int client = -1;
+  uint8_t last[8];        // the guest's latest, for a client that comes
+  bool have_last = false;
   bool guest_gone = false;  // the driver closed its end: ours may be closed then
   int have = 0;  // the client's record, as it arrives
   uint8_t record[8];   // from the guest
@@ -551,6 +557,9 @@ void* volume_main(void* arg) {
           client = fd;
           have = 0;
           fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+          // The guest's volume, so the app starts from what iOS has rather than from a step
+          // it kept: the guest is the one the keys and the players change.
+          if (have_last) send(client, last, sizeof last, MSG_DONTWAIT | MSG_NOSIGNAL);
         }
       }
     }
@@ -564,6 +573,10 @@ void* volume_main(void* arg) {
       if (n == static_cast<ssize_t>(sizeof record)) {
         uint32_t magic;
         memcpy(&magic, record, 4);
+        if (magic == kVolumeMagic) {
+          memcpy(last, record, sizeof last);
+          have_last = true;
+        }
         if (magic == kVolumeMagic && client >= 0) {
           // Never wait on the app: a record that cannot go now is the app's to miss, not the
           // driver's to stall on.

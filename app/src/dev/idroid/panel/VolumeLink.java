@@ -25,8 +25,6 @@ final class VolumeLink {
         /** iOS's volume, 0..1. */
         void onVolume(float volume);
 
-        /** A link came up: the phone's volume can go to it now. */
-        default void onConnected() { }
     }
 
     private final String path;  // ikernel's socket, in this app's files directory
@@ -69,7 +67,7 @@ final class VolumeLink {
             try {
                 s.connect(new LocalSocketAddress(path, LocalSocketAddress.Namespace.FILESYSTEM));
                 socket = s;
-                listener.onConnected();
+                outgoing.clear();  // steps of a link that went are no longer the phone's
                 Thread writer = new Thread(() -> write(s), "volume-link-out");
                 writer.start();
                 DataInputStream in = new DataInputStream(s.getInputStream());
