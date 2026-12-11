@@ -26,12 +26,6 @@ public final class MainActivity extends Activity {
     private PanelLink link;
     private AudioLink sound;
     private CameraLink camera;
-    private VolumeLink volume;          // iOS's volume, for the phone's media volume
-    private android.media.AudioManager audio;
-    private int maxVolume;
-    private float guestVolume = -1;  // iOS's, the last said
-    private float sentVolume = -1;   // what the phone last told iOS
-    private volatile long guestAt;   // when iOS's last came
     private PanelView panel;
     private HomeReady homeReady;
     private boolean watch;
@@ -69,8 +63,6 @@ public final class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 28) configureDisplayCutout();
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
 
-        audio = getSystemService(android.media.AudioManager.class);
-        maxVolume = Math.max(1, audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC));
         panel = new PanelView(this);
         link = new PanelLink(panel, this);
         panel.setLink(link);
@@ -289,10 +281,13 @@ public final class MainActivity extends Activity {
         }, "boot").start();
         try { camera = new CameraLink(this); }
         catch (java.io.IOException e) { android.util.Log.w("iDroidCamera", "Cannot serve camera", e); }
-        volume = new VolumeLink(new java.io.File(getFilesDir(), "volume.sock").getPath(), this::onGuestVolume);
-        volume.start();
-        audio.registerAudioDeviceCallback(deviceCallback, volumeHandler);
-        volumeHandler.postDelayed(volumePoll, 1000);
+        // A foreground service keeps the process, and the volume bridge, alive when the task
+        // is swiped away: ColorOS stops an app whose task is removed, and the icon then only
+        // brought back a task whose process was gone (a black screen).
+        if (Device.current(this) == Device.PHONE) {
+            startForegroundService(new android.content.Intent(this, VolumeService.class)
+                    .setAction(VolumeService.ACTION_VISIBLE));
+        }
     }
 
     /**
@@ -323,28 +318,6 @@ public final class MainActivity extends Activity {
         bootWatch.start();
     }
 
-    private final android.os.Handler volumeHandler = new android.os.Handler(android.os.Looper.getMainLooper());
-    /** The phone's own volume, to iOS: only a change, and not while iOS's is landing. */
-    private final Runnable volumePoll = new Runnable() {
-        @Override
-        public void run() {
-            float v = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) / (float) maxVolume;
-            boolean landing = android.os.SystemClock.uptimeMillis() - guestAt < 1500;
-            if (!landing && (sentVolume < 0 || Math.abs(v - sentVolume) > 0.5f / maxVolume)) {
-                sentVolume = v;
-                VolumeLink l = volume;
-                if (l != null) l.set(v);
-            }
-            volumeHandler.postDelayed(this, 1000);
-        }
-    };
-
-    /** An output came or went: its step can be Android's own, so iOS's is applied again. */
-    private final android.media.AudioDeviceCallback deviceCallback = new android.media.AudioDeviceCallback() {
-        @Override public void onAudioDevicesAdded(android.media.AudioDeviceInfo[] added) { applyGuestVolume(); }
-        @Override public void onAudioDevicesRemoved(android.media.AudioDeviceInfo[] removed) { applyGuestVolume(); }
-    };
-
     @Override
     public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
@@ -352,40 +325,18 @@ public final class MainActivity extends Activity {
             camera.permissionResult(results.length != 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
     }
 
-    /**
-     * iOS's volume: the phone's media volume follows it, so the sound heard is the volume the
-     * iOS HUD shows (the keys are iOS's, and its HUD is the one that appears).
-     */
-    private void onGuestVolume(float v) {
-        guestVolume = v;
-        guestAt = android.os.SystemClock.uptimeMillis();
-        sentVolume = v;  // what the phone has now came from iOS
-        applyGuestVolume();
-    }
-
-    /** iOS's volume on the media stream; applied again as the output changes (a route, a
-     *  device of its own volume), which Android does without telling this app. */
-    private void applyGuestVolume() {
-        float v = guestVolume;
-        if (v < 0) return;
-        int step = Math.round(v * maxVolume);
-        if (step < 0) step = 0;
-        if (step > maxVolume) step = maxVolume;
-        if (audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) != step)
-            audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, step, 0);
-    }
-
     @Override
     protected void onStop() {
         if (camera != null) { camera.close(); camera = null; }
-        volumeHandler.removeCallbacks(volumePoll);
-        audio.unregisterAudioDeviceCallback(deviceCallback);
-        if (volume != null) volume.stop();
+
         if (sound != null) sound.stop();
         link.stop();
         if (homeReady != null) homeReady.stop();
         link = new PanelLink(panel, this);
         panel.setLink(link);
+        if (Device.current(this) == Device.PHONE) {
+            startService(new android.content.Intent(this, VolumeService.class).setAction(VolumeService.ACTION_HIDDEN));
+        }
         super.onStop();
     }
 }

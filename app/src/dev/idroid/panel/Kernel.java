@@ -48,8 +48,8 @@ final class Kernel {
     static synchronized State boot(Context c) {
         if (!hasFirmware(c)) return State.NO_FIRMWARE;
         if (process != null && process.isAlive()) return State.RUNNING;
-        panelPort = savedPort(c);  // of a system an earlier app process booted
-        if (panelAnswers()) return State.RUNNING;
+        // A panel left by an earlier app process is not this app's to drive (its kernel's
+        // parent is gone, and the screen it shows stays black): what it left is ended below.
         synchronized (bootLock) {
             killAll();  // what is left of a boot that no longer serves the panel
             ++generation;  // a watcher of the last boot's end belongs to that one, not this
