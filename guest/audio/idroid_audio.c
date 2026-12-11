@@ -361,13 +361,13 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
           return kAudioHardwareNoError;
         }
         case kAudioLevelControlPropertyConvertScalarToDecibels: {
-          if (inSize < sizeof(Float32)) return kAudioHardwareBadPropertySizeError;
-          Float32 v = *(const Float32*)inData;
+          if (qualifierSize < sizeof(Float32)) return kAudioHardwareBadPropertySizeError;
+          Float32 v = *(const Float32*)qualifier;
           PUT(Float32, volume_to_db(v));
         }
         case kAudioLevelControlPropertyConvertDecibelsToScalar: {
-          if (inSize < sizeof(Float32)) return kAudioHardwareBadPropertySizeError;
-          Float32 db = *(const Float32*)inData;
+          if (qualifierSize < sizeof(Float32)) return kAudioHardwareBadPropertySizeError;
+          Float32 db = *(const Float32*)qualifier;
           Float32 v = db <= -96.0f ? 0.0f : (Float32)pow(10.0, db / 20.0);
           PUT(Float32, v > 1.0f ? 1.0f : v);
         }
