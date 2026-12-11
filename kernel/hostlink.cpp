@@ -524,7 +524,7 @@ void* volume_main(void* arg) {
     snprintf(sa.sun_path, sizeof sa.sun_path, "%s", g_volume_socket);
     // A socket an earlier boot left is replaced only if nothing answers at it.
     auto bind_here = [&]() {
-      if (bind(ls, reinterpret_cast<sockaddr*>(&sa), sizeof sa) == 0) return true;
+      if (bind(ls, reinterpret_cast<sockaddr*>(&sa), sizeof sa) == 0) return listen(ls, 1) == 0;
       if (errno != EADDRINUSE) return false;
       // One process at a time: the check and the unlink would race otherwise.
       std::string lock_path = std::string(g_volume_socket) + ".lock";
@@ -592,6 +592,7 @@ void* volume_main(void* arg) {
         } else {
           if (client >= 0) close(client);
           client = fd;
+          have_pending = false;  // what the last client could not take is not this one's
           fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
           // What iOS has now: a link that comes back must not wait for a change.
           if (have_last) send(client, last, sizeof last, MSG_DONTWAIT | MSG_NOSIGNAL);

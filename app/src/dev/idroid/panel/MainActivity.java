@@ -255,16 +255,14 @@ public final class MainActivity extends Activity {
         catch (java.io.IOException e) { android.util.Log.w("iDroidCamera", "Cannot serve camera", e); }
         volume = new VolumeLink(new java.io.File(getFilesDir(), "volume.sock").getPath(), this::onGuestVolume);
         volume.start();
-        volumeHandler.postDelayed(volumePoll, 2000);
+        audio.registerAudioDeviceCallback(deviceCallback, volumeHandler);
     }
 
     private final android.os.Handler volumeHandler = new android.os.Handler(android.os.Looper.getMainLooper());
-    private final Runnable volumePoll = new Runnable() {
-        @Override
-        public void run() {
-            applyGuestVolume();  // a route change can move the step without a report
-            volumeHandler.postDelayed(this, 2000);
-        }
+    /** An output came or went: its step can be Android's own, so iOS's is applied again. */
+    private final android.media.AudioDeviceCallback deviceCallback = new android.media.AudioDeviceCallback() {
+        @Override public void onAudioDevicesAdded(android.media.AudioDeviceInfo[] added) { applyGuestVolume(); }
+        @Override public void onAudioDevicesRemoved(android.media.AudioDeviceInfo[] removed) { applyGuestVolume(); }
     };
 
     @Override
@@ -298,7 +296,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStop() {
         if (camera != null) { camera.close(); camera = null; }
-        volumeHandler.removeCallbacks(volumePoll);
+        audio.unregisterAudioDeviceCallback(deviceCallback);
         if (volume != null) volume.stop();
         sound.stop();
         link.stop();
