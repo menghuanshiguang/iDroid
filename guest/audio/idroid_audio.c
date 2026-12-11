@@ -424,7 +424,8 @@ static OSStatus Initialize(AudioServerPlugInDriverRef driver, AudioServerPlugInH
   if (gVolumeDev >= 0) {
     pthread_t t;
     if (pthread_create(&t, NULL, volume_reader, NULL) == 0) pthread_detach(t);
-    volume_report();
+    // Nothing is reported until the system sets the volume: a made-up default here would
+    // set the phone's media volume to it (and unmute a phone the user muted).
   }
   os_log(gLog, "device '%{public}@', %.0f Hz, %d channels, 16-bit: %{public}s", kDeviceUID, kSampleRate, kChannels,
          gSpeaker >= 0 ? "ready" : "no /dev/idroid-audio, the sound goes nowhere");

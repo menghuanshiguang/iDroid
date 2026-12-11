@@ -514,6 +514,8 @@ void* volume_main(void* arg) {
     auto bind_here = [&]() {
       if (bind(ls, reinterpret_cast<sockaddr*>(&sa), sizeof sa) == 0) return true;
       if (errno != EADDRINUSE) return false;
+      struct stat st{};
+      if (lstat(g_volume_socket, &st) != 0 || !S_ISSOCK(st.st_mode)) return false;  // not ours
       int probe = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
       bool alive = probe >= 0 && connect(probe, reinterpret_cast<sockaddr*>(&sa), sizeof sa) == 0;
       if (probe >= 0) close(probe);

@@ -180,6 +180,9 @@ public final class MainActivity extends Activity {
         if (step > maxVolume) step = maxVolume;
         if (audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) == step) return;
         audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, step, 0);
+        // What the phone now has came from the guest: it is what the guest knows, so a later
+        // change back to the old step is a change and goes out.
+        volumeSent = v;
         // The guard covers the moment the change lands; once the stream shows it, a change
         // from Android is the user's and goes back at the next poll.
         volumeFromGuestStep = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) == step ? step : -1;
