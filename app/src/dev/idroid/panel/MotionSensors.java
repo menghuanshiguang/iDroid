@@ -31,6 +31,7 @@ final class MotionSensors implements SensorEventListener {
     private static final float G = SensorManager.GRAVITY_EARTH;
 
     private final SensorManager manager;
+    private final java.io.File logDir;
     private final PanelLink link;
     private final Sensor[] sensors = new Sensor[4];
     private final int[] micros = new int[6];  // what each is on at; 0: off
@@ -39,10 +40,13 @@ final class MotionSensors implements SensorEventListener {
 
     MotionSensors(Context context, PanelLink link) {
         this.link = link;
+        logDir = context.getFilesDir();
         manager = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
         sensors[ACCELEROMETER] = manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
         sensors[GYRO] = first(Sensor.TYPE_GYROSCOPE_UNCALIBRATED, Sensor.TYPE_GYROSCOPE);
-        sensors[MAGNETOMETER] = first(Sensor.TYPE_MAGNETIC_FIELD_UNCALIBRATED, Sensor.TYPE_MAGNETIC_FIELD);
+        // Calibrated first: this phone's fusion has taken the hard-iron bias out, which iOS's
+        // heading needs; the uncalibrated one is raw and its bias is what makes a dial turn.
+        sensors[MAGNETOMETER] = first(Sensor.TYPE_MAGNETIC_FIELD, Sensor.TYPE_MAGNETIC_FIELD_UNCALIBRATED);
         rotation = manager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
         rate = manager.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
         userAcceleration = manager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION);
@@ -104,7 +108,24 @@ final class MotionSensors implements SensorEventListener {
         Sensor s = e.sensor;
         if (s == sensors[ACCELEROMETER]) link.sensor(nanos, ACCELEROMETER, -v[0] / G, -v[1] / G, -v[2] / G);
         else if (s == sensors[GYRO]) link.sensor(nanos, GYRO, v[0], v[1], v[2]);
-        else if (s == sensors[MAGNETOMETER]) link.sensor(nanos, MAGNETOMETER, v[0], v[1], v[2]);
+        else if (s == sensors[MAGNETOMETER]) {
+            link.sensor(nanos, MAGNETOMETER, v[0], v[1], v[2]);
+            probe(v[0], v[1], v[2]);
+        }
+    }
+
+    // A diagnostic: the magnetic field as the phone gives it, a few times a second, so that the
+    // strength (tens of µT on this planet) and its steadiness can be read from files/sensor.log.
+    private long probed;
+    private void probe(float x, float y, float z) {
+        long now = SystemClock.uptimeMillis();
+        if (now - probed < 200) return;
+        probed = now;
+        try (java.io.FileOutputStream f = new java.io.FileOutputStream(
+                new java.io.File(logDir, "sensor.log"), true)) {
+            f.write(String.format("mag %.1f %.1f %.1f |%.1f|%n", x, y, z, Math.sqrt(x * x + y * y + z * z)).getBytes());
+        } catch (java.io.IOException ignored) {
+        }
     }
 
     @Override
