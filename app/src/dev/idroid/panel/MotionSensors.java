@@ -18,9 +18,10 @@ import android.provider.Settings;
  * each is on while iOS wants its samples, at the rate it wants them, and its samples go over the
  * panel link in iOS's terms. Android's and iOS's axes are the same (x to the right, y to the top
  * of the screen, z out of it); Android's accelerometer gives the force that holds the phone up in
- * m/s², iOS's the acceleration in g, the other way round. Gyroscope and magnetometer are the
- * uncalibrated ones where the phone has them: CoreMotion's gyro and magnetometer data are the
- * sensors' own, and its device motion takes the bias out itself.
+ * m/s², iOS's the acceleration in g, the other way round. The gyroscope is the uncalibrated one
+ * where the phone has it (CoreMotion's gyro data is the sensor's own, and its device motion
+ * takes the bias out itself); the magnetometer is the calibrated one, because a heading from
+ * raw values is dominated by the hard-iron bias.
  *
  * What the iPhone's motion coprocessor works out from them comes from Android's sensor fusion:
  * device motion (attitude from the game rotation vector, with the calibrated gyroscope's rotation
@@ -46,7 +47,10 @@ final class MotionSensors implements SensorEventListener {
         manager = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
         sensors[ACCELEROMETER] = manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
         sensors[GYRO] = first(Sensor.TYPE_GYROSCOPE_UNCALIBRATED, Sensor.TYPE_GYROSCOPE);
-        sensors[MAGNETOMETER] = first(Sensor.TYPE_MAGNETIC_FIELD_UNCALIBRATED, Sensor.TYPE_MAGNETIC_FIELD);
+        // Calibrated first: this phone's fusion has taken the hard-iron bias out, which a
+        // heading needs; the uncalibrated one keeps that bias (on the OnePlus 13T it is over
+        // twice the field itself), and a heading from it turns with the phone.
+        sensors[MAGNETOMETER] = first(Sensor.TYPE_MAGNETIC_FIELD, Sensor.TYPE_MAGNETIC_FIELD_UNCALIBRATED);
         rotation = manager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
         rate = manager.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
         userAcceleration = manager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION);
