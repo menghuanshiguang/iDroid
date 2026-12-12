@@ -26,11 +26,12 @@
         android:extractNativeLibs="true"
         android:enableOnBackInvokedCallback="true"
         android:theme="@style/Panel">
+        <!-- The home screen's entry: a real start of MainActivity, which a launcher's tap
+             does not always make (see the class). -->
         <activity
-            android:name=".MainActivity"
+            android:name=".LauncherActivity"
             android:exported="true"
-            android:screenOrientation="portrait"
-            android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation">
+            android:theme="@android:style/Theme.NoDisplay">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -38,6 +39,12 @@
             <!-- A long press on the app's icon: the settings. -->
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
+        <activity
+            android:name=".MainActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation" />
         <!-- The settings, in a task of their own: opening them from the launcher's shortcut
              (which clears the task it starts in) leaves iOS's task as it is. -->
         <activity
